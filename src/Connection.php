@@ -27,6 +27,14 @@ class Connection
     const FLAG_REUSED = 0x10;
     const FLAG_SELECT = 0x20;
 
+    // Socket read limits in bytes, including line terminators.
+    const READ_BUFFER_SIZE = 8192;
+    const MAX_LINE_BYTES = 65536;
+
+    // Socket timeout argument and proxy TLS handshake timeout, in seconds.
+    const CONNECT_TIMEOUT = 10;
+    const PROXY_TLS_TIMEOUT = 10;
+
     protected $outBuf, $outLen;
     private $lineBuffer = '';
     private $proxyBuffer = '';
@@ -387,13 +395,14 @@ class Connection
      */
     public function getLine()
     {
-        $part = @fgets($this->sock, 8193);
+        // fgets() reserves one byte of the supplied length.
+        $part = @fgets($this->sock, self::READ_BUFFER_SIZE + 1);
         if ($part === false || $part === '') {
             $line = $this->ioEmptyError() ? false : null;
         } else {
             $this->touch();
             $this->lineBuffer .= $part;
-            if (strlen($this->lineBuffer) > 65536) {
+            if (strlen($this->lineBuffer) > self::MAX_LINE_BYTES) {
                 self::$_lastError = 'HTTP header line too long';
                 $line = false;
             } elseif (substr($this->lineBuffer, -1) === "\n") {
@@ -412,9 +421,9 @@ class Connection
      * @param int $size the max number of bytes to be read.
      * @return string|null|false Data, null while waiting, or false on EOF or error.
      */
-    public function read($size = 8192)
+    public function read($size = self::READ_BUFFER_SIZE)
     {
-        $buf = @fread($this->sock, max(1, min(8192, $size)));
+        $buf = @fread($this->sock, max(1, min(self::READ_BUFFER_SIZE, $size)));
         if (is_string($buf) && $buf !== '') {
             $this->touch();
         }
@@ -520,7 +529,7 @@ class Connection
             return true;
         }
         $this->proxyState = self::PROXY_TLS;
-        $this->tlsDeadline = microtime(true) + 10;
+        $this->tlsDeadline = microtime(true) + self::PROXY_TLS_TIMEOUT;
         return $this->continueTls();
     }
 
@@ -648,7 +657,8 @@ class Connection
         $this->proxyMethod = null;
         $this->proxyAccepted = false;
         $conn = $useProxy ? 'tcp://' . $this->proxy['host'] . ':' . $this->proxy['port'] : $this->conn;
-        $this->sock = @stream_socket_client($conn, $errno, $error, 10, STREAM_CLIENT_ASYNC_CONNECT, stream_context_create($ctx));
+        $this->sock = @stream_socket_client($conn, $errno, $error, self::CONNECT_TIMEOUT,
+            STREAM_CLIENT_ASYNC_CONNECT, stream_context_create($ctx));
         if ($this->sock === false) {
             if (empty($error)) {
                 $error = self::lastPhpError();

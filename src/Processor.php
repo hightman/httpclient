@@ -16,6 +16,9 @@ namespace hightman\http;
  */
 class Processor
 {
+    // Count status lines and headers across interim and final responses for one hop.
+    const MAX_HEADER_BYTES = 262144;
+
     /**
      * @var int|string|null Batch key or null for a single request.
      */
@@ -343,7 +346,7 @@ class Processor
                 return $this->finish('BROKEN');
             }
             $this->headerBytes += strlen($line) + 2;
-            if ($this->headerBytes > 262144) {
+            if ($this->headerBytes > self::MAX_HEADER_BYTES) {
                 return $this->protocolError('HTTP response headers too large');
             }
             if ($this->httpVersion === null) {

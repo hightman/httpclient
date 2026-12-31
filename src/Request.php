@@ -19,6 +19,9 @@ class Request
 {
     use HeaderTrait;
 
+    const DNS_CACHE_LIMIT = 1024;
+    const DNS_CACHE_TTL = 60; // seconds
+
     /**
      * @var array|null Stream context options merged into connection defaults.
      * @see https://www.php.net/manual/en/context.php
@@ -407,11 +410,11 @@ class Request
         }
         if (!isset(self::$_dns[$host]) || self::$_dns[$host][1] <= time()) {
             unset(self::$_dns[$host]);
-            if (count(self::$_dns) >= 1024) {
+            if (count(self::$_dns) >= self::DNS_CACHE_LIMIT) {
                 reset(self::$_dns);
                 unset(self::$_dns[key(self::$_dns)]);
             }
-            self::$_dns[$host] = [gethostbyname($host), time() + 60];
+            self::$_dns[$host] = [gethostbyname($host), time() + self::DNS_CACHE_TTL];
         }
         return self::$_dns[$host][0];
     }
