@@ -27,6 +27,11 @@ class Client
      */
     public static $maxBurst = 10;
 
+    /** @var float Idle connection lifetime in seconds. */
+    public static $idleTimeout = 30;
+    /** @var int Maximum number of cached idle connections. */
+    public static $maxIdleConnections = 128;
+
     private $_cookiePath, $_parser, $_timeout;
     private static $_debugOpen = false;
     private static $_processKey;
@@ -52,7 +57,7 @@ class Client
      */
     public static function gzdecode($data)
     {
-        return gzinflate(substr($data, 10, -8));
+        return function_exists('gzdecode') ? @gzdecode($data) : false;
     }
 
     /**

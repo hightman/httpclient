@@ -238,3 +238,33 @@ Contact me
 -----------
 
 If you have any questions, please report on github [issues](https://github.com/hightman/httpclient/issues)
+
+### Connection pooling and TLS security
+
+Plain HTTP connections can still be reused across hostnames that resolve to the
+same IP and port. HTTPS connections are isolated by origin and stream context;
+proxy routes and direct connections are also kept in separate pools. Peer and
+hostname verification are enabled by default. For private certificate authorities,
+configure `Request::$contextOptions['ssl']['cafile']` rather than disabling verification.
+
+`Client::$maxBurst` limits concurrent connections per pool identity. Idle sockets
+are retained for `Client::$idleTimeout` seconds (default 30), and the idle cache
+is bounded by `Client::$maxIdleConnections` (default 128). These limits are checked
+when acquiring a connection and when returning it to the idle pool. Set the
+idle cache size to zero to disable retention.
+
+Run the local HTTP/TLS regression test with `python3 tests/regression/connection-pool.py`.
+
+### Cookie storage and scope
+
+Cookies received in `Set-Cookie` are scoped to the URL host by default. `Domain`,
+`Path`, `Secure`, `Max-Age` and `Expires` are honored; a cookie with an invalid
+foreign domain is rejected. Explicitly configured global cookies remain possible
+through `setCookie()`; use distinct client instances for distinct trust boundaries.
+No Public Suffix List is bundled, so do not share one jar across untrusted sites.
+
+`setCookiePath()` saves expiring cookies in an owner-only JSON file. Legacy
+serialized files can be read on PHP 7+ without allowing object instantiation;
+legacy records without scope metadata are treated conservatively (host-only and
+HTTPS-only). To roll back to an older library version, keep a copy of the old
+cookie file or delete the new jar and log in again.
