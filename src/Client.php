@@ -92,7 +92,7 @@ class Client
 
     /**
      * Set cookie storage path
-     * If set, all cookies will be saved into this file, and send to request on need.
+     * Persistent cookies are merged into the jar when this client is destroyed.
      * @param string $file file path to store cookies.
      */
     public function setCookiePath($file)

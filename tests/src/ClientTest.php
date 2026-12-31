@@ -248,6 +248,7 @@ final class ClientTest extends TestCase
             self::assertNull($restored->getCookie('session'));
             unset($restored);
         } finally {
+            @unlink($path . '.lock');
             if (is_file($path)) {
                 unlink($path);
             }
@@ -270,6 +271,7 @@ final class ClientTest extends TestCase
             unset($client);
             self::assertIsArray(json_decode(file_get_contents($path), true));
         } finally {
+            @unlink($path . '.lock');
             unlink($path);
         }
     }
@@ -301,6 +303,7 @@ final class ClientTest extends TestCase
             self::assertSame([], $client->fetchCookieToSend('example.test', '/'));
             unset($client);
         } finally {
+            @unlink($path . '.lock');
             unlink($path);
         }
     }
@@ -314,4 +317,33 @@ final class ClientTest extends TestCase
         self::assertSame('a=1&q=%23', $c->lastRequest['two']->getUrlParam('query'));
     }
 
+    public function testStaleCookieSnapshotsMergeIndependentWritesAndKeepDeletions(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'shared-jar-');
+        try {
+            $expiry = time() + 600;
+            $seed = new Client();
+            $seed->setCookiePath($path);
+            $seed->setRawCookie('old', 'remove', $expiry);
+            unset($seed);
+            $first = new Client();
+            $second = new Client();
+            $first->setCookiePath($path);
+            $second->setCookiePath($path);
+            $first->setCookie('old', null);
+            $first->setRawCookie('one', '1', $expiry);
+            $second->setRawCookie('two', '2', $expiry);
+            unset($first);
+            unset($second);
+            $saved = new Client();
+            $saved->setCookiePath($path);
+            self::assertNull($saved->getCookie('old'));
+            self::assertSame('1', $saved->getCookie('one'));
+            self::assertSame('2', $saved->getCookie('two'));
+            unset($saved);
+        } finally {
+            @unlink($path . '.lock');
+            unlink($path);
+        }
+    }
 }

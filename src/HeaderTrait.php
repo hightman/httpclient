@@ -20,6 +20,7 @@ trait HeaderTrait
 {
     protected $_headers = [];
     protected $_cookies = [];
+    private $_cookieSnapshot = [];
 
     /**
      * Set http header or headers
@@ -123,15 +124,18 @@ trait HeaderTrait
     }
 
     /**
-     * Set a raw cookie
+     * Set a raw cookie. Optional positional arguments 6 and 7 are secure and hostOnly.
      * @param string $key cookie name
      * @param string $value cookie value
      * @param integer $expires cookie will be expired after this timestamp.
      * @param string $domain cookie domain
      * @param string $path cookie path
      */
-    public function setRawCookie($key, $value, $expires = null, $domain = '-', $path = '/', $secure = false, $hostOnly = false)
+    public function setRawCookie($key, $value, $expires = null, $domain = '-', $path = '/')
     {
+        // Keep the 1.13 declaration for subclasses. 1.14 added two positional flags.
+        $secure = func_num_args() > 5 && func_get_arg(5);
+        $hostOnly = func_num_args() > 6 && func_get_arg(6);
         $domain = strtolower($domain);
         if (substr($domain, 0, 1) === '.') {
             $domain = substr($domain, 1);
@@ -243,7 +247,7 @@ trait HeaderTrait
                         }
                         if ($key === null && !isset($cookies[$name])) {
                             $cookies[$name] = $record;
-                        } elseif ($key === $name) {
+                        } elseif ($key !== null && (string) $key === (string) $name) {
                             return rawurldecode($record['value']);
                         }
                     }
@@ -258,11 +262,12 @@ trait HeaderTrait
     }
 
     /**
-     * Apply cookies for request
+     * Apply cookies for request. Optional positional argument 2 is includeGlobal.
      * @param Request $req
      */
-    public function applyCookie($req, $includeGlobal = true)
+    public function applyCookie($req)
     {
+        $includeGlobal = func_num_args() < 2 || func_get_arg(1);
         // Match the URL origin rather than a caller-supplied Host header.
         $host = strtolower(trim(parse_url($req->getUrl(), PHP_URL_HOST), '[]'));
         $path = $req->getUrlParam('path');
@@ -278,10 +283,12 @@ trait HeaderTrait
     }
 
     /**
-     * Fetch cookies to be sent. Extra parameters keep existing calls compatible.
+     * Optional positional arguments 3 and 4 are secure and includeGlobal.
      */
-    public function fetchCookieToSend($host, $path, $secure = false, $includeGlobal = true)
+    public function fetchCookieToSend($host, $path)
     {
+        $secure = func_num_args() > 2 && func_get_arg(2);
+        $includeGlobal = func_num_args() < 4 || func_get_arg(3);
         $now = time();
         $host = strtolower($host);
         $matches = [];
@@ -324,7 +331,7 @@ trait HeaderTrait
             foreach ($_list1 as $path => $_list2) {
                 $list2 = [];
                 foreach ($_list2 as $k => $v) {
-                    if ($v['expires'] === null || $v['expires'] < $now) {
+                    if ($v['expires'] === null || $v['expires'] <= $now) {
                         continue;
                     }
                     $list2[$k] = $v;
@@ -342,6 +349,7 @@ trait HeaderTrait
 
     protected function loadCookie($file)
     {
+        $this->_cookieSnapshot = [];
         if (!is_file($file)) {
             return;
         }
@@ -349,13 +357,27 @@ trait HeaderTrait
         if ($data === false) {
             return;
         }
+        $this->_cookieSnapshot = self::decodeCookieFile($data);
+        foreach ($this->_cookieSnapshot as $domain => $paths) {
+            foreach ($paths as $path => $list) {
+                foreach ($list as $name => $cookie) {
+                    $this->setRawCookie($name, $cookie['value'], $cookie['expires'], $domain, $path,
+                        $cookie['secure'], $cookie['hostOnly']);
+                }
+            }
+        }
+    }
+
+    private static function decodeCookieFile($data)
+    {
+        $records = [];
         $cookies = json_decode($data, true);
         // Accept legacy storage only with object construction disabled (PHP 7+).
         if (!is_array($cookies) && PHP_VERSION_ID >= 70000) {
             $cookies = @unserialize($data, ['allowed_classes' => false]);
         }
         if (!is_array($cookies)) {
-            return;
+            return [];
         }
         foreach ($cookies as $domain => $paths) {
             if (!is_array($paths)) {
@@ -374,28 +396,85 @@ trait HeaderTrait
                     // host-only and secure, except explicitly global manual cookies.
                     $secure = isset($record['secure']) ? (bool) $record['secure'] : $domain !== '-';
                     $hostOnly = isset($record['hostOnly']) ? (bool) $record['hostOnly'] : $domain !== '-';
-                    $this->setRawCookie($name, $record['value'], $expires, $domain, $path, $secure, $hostOnly);
+                    if ($expires !== null && $expires > time()) {
+                        $records[$domain][$path][$name] = [
+                            'value' => $record['value'], 'expires' => $expires,
+                            'secure' => $secure, 'hostOnly' => $hostOnly,
+                        ];
+                    }
                 }
             }
         }
+        return $records;
+    }
+
+    // Apply only this client's changes, so a stale reader cannot overwrite
+    // unrelated updates or restore a cookie removed by another writer.
+    private function mergeCookieChanges($latest)
+    {
+        $local = $this->fetchCookieToSave();
+        foreach ($this->_cookieSnapshot as $domain => $paths) {
+            foreach ($paths as $path => $list) {
+                foreach ($list as $name => $old) {
+                    if (!isset($local[$domain][$path][$name])) {
+                        unset($latest[$domain][$path][$name]);
+                    }
+                }
+                if (empty($latest[$domain][$path])) {
+                    unset($latest[$domain][$path]);
+                }
+            }
+            if (empty($latest[$domain])) {
+                unset($latest[$domain]);
+            }
+        }
+        foreach ($local as $domain => $paths) {
+            foreach ($paths as $path => $list) {
+                foreach ($list as $name => $record) {
+                    if (!isset($this->_cookieSnapshot[$domain][$path][$name])
+                        || $this->_cookieSnapshot[$domain][$path][$name] !== $record) {
+                        $latest[$domain][$path][$name] = $record;
+                    }
+                }
+            }
+        }
+        return $latest;
     }
 
     protected function saveCookie($file)
     {
-        $data = json_encode($this->fetchCookieToSave());
-        if ($data === false) {
-            return;
-        }
         $dir = dirname($file);
         if (!is_dir($dir)) {
+            return;
+        }
+        // Lock a stable sibling: rename() replaces the jar's inode. Never
+        // unlink the lock here, as other writers may already be waiting on it.
+        $lock = @fopen($file . '.lock', 'c');
+        if (!$lock) {
+            return;
+        }
+        if (flock($lock, LOCK_EX)) {
+            clearstatcache(true, $file);
+            $contents = is_file($file) ? file_get_contents($file) : '';
+            if ($contents !== false) {
+                $latest = self::decodeCookieFile($contents);
+                $this->writeCookieFile($dir, $file, $this->mergeCookieChanges($latest));
+            }
+        }
+        fclose($lock);
+    }
+
+    private function writeCookieFile($dir, $file, $cookies)
+    {
+        $data = json_encode($cookies);
+        if ($data === false) {
             return;
         }
         $temp = tempnam($dir, '.httpclient-cookie-');
         if ($temp === false) {
             return;
         }
-        chmod($temp, 0600);
-        if (file_put_contents($temp, $data) === false || !rename($temp, $file)) {
+        if (!chmod($temp, 0600) || file_put_contents($temp, $data) !== strlen($data) || !rename($temp, $file)) {
             @unlink($temp);
         }
     }

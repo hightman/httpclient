@@ -24,7 +24,7 @@ ingest($m,$c,'https://a.example.test/a/b','Set-Cookie: host=; Max-Age=0; Expires
 check(strpos(cookies($c,'https://a.example.test/a'),'host=')===false,'Max-Age takes precedence over Expires');
 $file=tempnam(sys_get_temp_dir(),'httpclient-test-');$c->setCookiePath($file);unset($c);gc_collect_cycles();
 check(is_array(json_decode(file_get_contents($file),true)),'Cookie state is JSON');
-$d=new Client();$d->setCookiePath($file);check(strpos(cookies($d,'https://a.example.test/a'),'secure=three')!==false,'Persistent cookie flags survive reload');unset($d);unlink($file);
+$d=new Client();$d->setCookiePath($file);check(strpos(cookies($d,'https://a.example.test/a'),'secure=three')!==false,'Persistent cookie flags survive reload');unset($d);unlink($file);unlink($file . '.lock');
 
 // Exercise the real response-header ingestion path, without DNS or sockets.
 class CookieHeaderConnection

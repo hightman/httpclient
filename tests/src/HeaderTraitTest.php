@@ -185,4 +185,41 @@ final class HeaderTraitTest extends TestCase
         self::assertSame('two', $second->getCookie('session'));
     }
 
+    public function testNumericCookieNamesAndCaseSensitiveBulkHeaders(): void
+    {
+        $c = new Client();
+        foreach (['0', '123', '001'] as $name) {
+            $c->setCookie($name, 'value');
+            self::assertSame('value', $c->getCookie($name));
+        }
+        $c->setHeader(['Case' => 'a'], null, false);
+        $c->addHeader(['Case' => 'b'], null, false);
+        self::assertSame(['a', 'b'], $c->getHeader('Case', false));
+    }
+
+    public function testLegacyCookieOverridesCanForwardAllScopeArguments(): void
+    {
+        $c = new class extends Client {
+            public function setRawCookie($key, $value, $expires = null, $domain = '-', $path = '/')
+            {
+                parent::setRawCookie(...func_get_args());
+            }
+            public function applyCookie($req)
+            {
+                parent::applyCookie(...func_get_args());
+            }
+            public function fetchCookieToSend($host, $path)
+            {
+                return parent::fetchCookieToSend(...func_get_args());
+            }
+        };
+        $c->setRawCookie('a', '1', null, 'example.test', '/', true, true);
+        $c->setCookie('manual', '2');
+        $r = new Request('https://example.test/');
+        $r->setHeader('x-server-ip', '127.0.0.1');
+        $c->applyCookie($r, false);
+        self::assertSame('a=1', $r->getHeader('cookie'));
+        self::assertSame([], $c->fetchCookieToSend('example.test', '/', false, false));
+        self::assertSame([], $c->fetchCookieToSend('sub.example.test', '/', true, false));
+    }
 }

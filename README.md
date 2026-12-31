@@ -269,6 +269,22 @@ it saves unexpired cookies with explicit expiration dates in an owner-only
 JSON file. Session cookies remain in memory. Store the file outside the web
 root and never load an untrusted cookie file.
 
+Writers merge their changes under a sibling `.lock` file before replacing
+the jar. Keep the lock file in place while any clients use the jar. For
+conflicting changes to the same cookie, the last writer wins.
+
+Automatic cookie handling rebuilds the outgoing Cookie header. Use
+`setCookie()` for manual values. To support subclasses with the original
+1.13 signatures, pass the extra 1.14 flags positionally, including in PHP 8.
+Named arguments for these extra flags are no longer accepted. Overrides
+should forward all arguments to preserve scope information.
+
+| Method | Extra positional arguments |
+| --- | --- |
+| `setRawCookie` | 6: secure, 7: hostOnly |
+| `applyCookie` | 2: includeGlobal |
+| `fetchCookieToSend` | 3: secure, 4: includeGlobal |
+
 PHP 7+ can read legacy serialized files with object creation disabled.
 Legacy records without scope metadata default to host-only and HTTPS-only,
 except for explicitly global cookies. Before rolling back to an older release,
