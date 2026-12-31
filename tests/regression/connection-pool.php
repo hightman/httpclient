@@ -27,6 +27,34 @@ $c=request($client, 'https://one.test:'.$https,$cert);
 check(!$a->hasError() && !$b->hasError() && !$c->hasError() && $a->body !== $b->body && $a->body === $c->body, 'TLS isolates host but reuses same origin');
 check(request($client, 'https://bad.test:'.$https,$cert)->hasError(), 'TLS verifies hostname');
 check(request($client, 'https://one.test:'.$https)->hasError(), 'TLS verifies certificate trust, including when another trusted context exists');
-Client::$maxIdleConnections = 0;
-$d=request($client, 'http://one.test:'.$http);
-check(!$d->hasError(), 'Idle cache cap supports disabling retention');
+// Count actual open socket streams, not just entries in the pool. At this
+// point the batch is finished, and no subsequent checkout has pruned the pool.
+function countIdleSockets($ports) {
+    $endpoints = [];
+    foreach ($ports as $port) {
+        $endpoints[] = '127.0.0.1:' . $port;
+    }
+    $count = 0;
+    foreach (get_resources('stream') as $stream) {
+        if (in_array(@stream_socket_get_name($stream, true), $endpoints, true)) {
+            ++$count;
+        }
+    }
+    return $count;
+}
+
+Client::$maxBurst = 4;
+foreach ([0, 1] as $limit) {
+    Client::$maxIdleConnections = $limit;
+    $responses = $client->mget(array_fill(0, Client::$maxBurst, 'http://127.0.0.1:' . $http));
+    $peers = [];
+    foreach ($responses as $res) {
+        if ($res->hasError()) {
+            throw new RuntimeException('Concurrent request failed: ' . $res->error);
+        }
+        $peers[] = $res->body;
+    }
+    check(count(array_unique($peers)) === Client::$maxBurst, "Idle limit $limit: batch used four distinct connections");
+    $idle = countIdleSockets([$http, $https]);
+    check($idle === $limit, "Idle limit $limit: expected $limit live sockets immediately after batch, got $idle");
+}

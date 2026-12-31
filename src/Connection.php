@@ -276,6 +276,9 @@ class Connection
         } else {
             $this->lastUsed = microtime(true);
             Client::debug('free conn \'', $this->conn, '\': ', $this->sock);
+            // A completed batch may not acquire another connection. Enforce
+            // the idle cache limit as soon as a socket becomes idle.
+            self::prunePool();
         }
     }
 
