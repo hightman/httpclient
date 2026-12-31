@@ -309,6 +309,36 @@ Debug mode prints request, response, and connection details. It can expose
 sensitive URLs and connection details, so enable it only during
 trusted development sessions.
 
+## Development and tests
+
+The test suite uses PHPUnit for deterministic unit tests and local HTTP
+integration tests. The original protocol regressions run against loopback
+HTTP, TLS, and SOCKS fixtures using Python 3's standard library. No public
+website or external proxy is required.
+
+From a source checkout:
+
+```sh
+composer install
+composer test
+composer test:regression
+# Or run both:
+composer test:all
+```
+
+PHPUnit is a development dependency only. The regression runner needs Python 3
+and the OpenSSL command-line tool for local TLS certificates. The library
+itself still has no external runtime package dependencies.
+
+The CI matrix checks PHP 7.4 and PHP 8.0 through 8.5. These are test targets,
+not a recommendation to deploy PHP releases that no longer receive security
+updates. The declared runtime requirement is unchanged.
+
+To report PHPUnit line coverage, enable PCOV or Xdebug and run
+`composer test:coverage` (with `XDEBUG_MODE=coverage` for Xdebug).
+The separate protocol regression scripts are not included in that coverage
+report.
+
 ## License
 
 Released under the [MIT license](LICENSE).

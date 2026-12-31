@@ -9,16 +9,28 @@
         {
             "name": "hightman",
             "email": "hightman@twomice.net",
-            "homoepage": "http://hightman.cn/"
+            "homepage": "http://hightman.cn/"
         }
     ],
     "require": {
         "php": ">=5.4.0"
     },
+    "require-dev": {
+        "phpunit/phpunit": "^9.6 || ^10.5 || ^11.5 || ^12.5"
+    },
     "autoload": {
         "psr-4": {
             "hightman\\http\\": "src/"
         }
+    },
+    "scripts": {
+        "test": "phpunit --configuration tests/phpunit.xml",
+        "test:regression": "sh tests/run-regressions.sh",
+        "test:all": [
+            "@test",
+            "@test:regression"
+        ],
+        "test:coverage": "phpunit --configuration tests/phpunit.xml --coverage-filter src --coverage-text"
     },
     "extra": {
         "branch-alias": {
