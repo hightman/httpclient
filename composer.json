@@ -24,13 +24,13 @@
         }
     },
     "scripts": {
-        "test": "phpunit --configuration tests/phpunit.xml",
+        "test": "phpunit --configuration phpunit.xml.dist",
         "test:regression": "sh tests/run-regressions.sh",
         "test:all": [
             "@test",
             "@test:regression"
         ],
-        "test:coverage": "phpunit --configuration tests/phpunit.xml --coverage-filter src --coverage-text"
+        "test:coverage": "phpunit --configuration phpunit.xml.dist --coverage-filter src --coverage-text"
     },
     "extra": {
         "branch-alias": {

@@ -365,8 +365,9 @@ composer test:regression
 composer test:all
 ```
 
-Run `vendor/bin/phpunit tests` directly from the checkout root to use
-`phpunit.xml.dist`. Release archives omit the tests. To try the CLI demo,
+The Composer test and coverage scripts use the root `phpunit.xml.dist`.
+Run `vendor/bin/phpunit` from the checkout root to discover the same suites.
+Release archives omit the tests. To try the CLI demo,
 start `php tests/fixtures/http-echo-server.php` in another terminal and
 pass the printed loopback address to `php demo.php 127.0.0.1:PORT` within
 five seconds.
