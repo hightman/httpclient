@@ -31,6 +31,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Proxy(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
+    expected_credentials = {(b'user', b'pass')}
+    forced_method = None
+    last_methods = b''
+    connect_attempts = 0
 
 class ProxyHandler(socketserver.BaseRequestHandler):
     def readn(self, n):
@@ -67,15 +71,19 @@ class ProxyHandler(socketserver.BaseRequestHandler):
                 reply = b'\0\x5a' + b'\0'*6
             elif first == b'\x05':
                 n = self.readn(1)[0]; methods = self.readn(n)
-                auth = 2 if 2 in methods else 0
+                self.server.last_methods = methods
+                auth = self.server.forced_method
+                if auth is None:
+                    auth = 2 if 2 in methods else 0
                 self.fragments(bytes([5, auth]))
                 if auth:
                     assert self.readn(1) == b'\x01'
-                    user = self.readn(self.readn(1)[0]); password = self.readn(self.readn(1)[0]); assert user == b'user' and password == b'pass'
+                    user = self.readn(self.readn(1)[0]); password = self.readn(self.readn(1)[0]); assert (user, password) in self.server.expected_credentials
                     self.fragments(b'\x01\x00')
                 ver, cmd, reserved, atyp = self.readn(4); assert (ver,cmd,reserved)==(5,1,0)
                 host = socket.inet_ntoa(self.readn(4)) if atyp == 1 else self.readn(self.readn(1)[0]).decode()
                 port = struct.unpack('!H',self.readn(2))[0]
+                self.server.connect_attempts += 1
                 reply = b'\x05\x00\x00\x03\x09localhost\x00\x00'
             else: return
             if host.strip('[]') not in ('127.0.0.1','localhost'): return
@@ -97,6 +105,16 @@ with tempfile.TemporaryDirectory() as tmp:
     http_server=Server(('127.0.0.1',0), Handler); https=Server(('127.0.0.1',0),Handler)
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain(cert,key); https.socket=context.wrap_socket(https.socket,server_side=True)
     proxy=Proxy(('127.0.0.1',0),ProxyHandler)
-    for server in (http_server,https,proxy): threading.Thread(target=server.serve_forever,daemon=True).start()
+    special_proxy=Proxy(('127.0.0.1',0),ProxyHandler)
+    special_proxy.expected_credentials = {(b'user', b'a%40b'), (b'u%25:@/?# +', b'a%40b:@/?# +')}
+    downgrade_proxy=Proxy(('127.0.0.1',0),ProxyHandler)
+    downgrade_proxy.forced_method = 0
+    for server in (http_server,https,proxy,special_proxy,downgrade_proxy):
+        threading.Thread(target=server.serve_forever,daemon=True).start()
     php=sys.argv[1] if len(sys.argv)>1 else 'php'
-    sys.exit(subprocess.call([php,'-n',str(Path(__file__).with_suffix('.php')),str(http_server.server_port),str(https.server_port),str(proxy.server_address[1]),str(cert),tmp]))
+    result = subprocess.call([php,'-n',str(Path(__file__).with_suffix('.php')),str(http_server.server_port),str(https.server_port),str(proxy.server_address[1]),str(cert),tmp,str(special_proxy.server_address[1]),str(downgrade_proxy.server_address[1])])
+    if result == 0:
+        assert downgrade_proxy.last_methods == b'\x02', 'The downgrade test must offer only username/password authentication'
+        assert downgrade_proxy.connect_attempts == 0, 'Client sent a CONNECT request after the proxy selected an unoffered method'
+        assert special_proxy.connect_attempts == 3, 'All credential checks must perform an authenticated CONNECT'
+    sys.exit(result)

@@ -32,6 +32,7 @@ class Connection
     private $proxyBuffer = '';
     private $proxyOut = '';
     private $proxyOutNext = 0;
+    private $proxyMethod = null;
     private $proxyAccepted = false;
     protected $arg, $sock, $conn, $flag = 0;
     private static $_objs = [];
@@ -64,7 +65,7 @@ class Connection
         }
         $url = 'socks5://';
         if ($user !== null && $pass !== null) {
-            $url .= $user . ':' . $pass . '@';
+            $url .= rawurlencode($user) . ':' . rawurlencode($pass) . '@';
         }
         $url .= $host . ':' . $port;
         self::useProxy($url);
@@ -193,6 +194,7 @@ class Connection
             $this->sock = false;
             $this->lineBuffer = $this->proxyBuffer = $this->proxyOut = '';
             $this->proxyState = 0;
+            $this->proxyMethod = null;
             $this->proxyAccepted = false;
         } else {
             Client::debug('free conn \'', $this->conn, '\': ', $this->sock);
@@ -358,11 +360,11 @@ class Connection
             return $this->finishProxy();
         }
         if ($scheme === 'socks5') {
-            if ($state === 2 && $buf === "\x05\x00") {
+            if ($state === 2 && $this->proxyMethod === 0 && $buf === "\x05\x00") {
                 $this->proxyState = 5;
                 return true;
             }
-            if ($state === 2 && $buf === "\x05\x02" && isset(self::$_proxy['user'])) {
+            if ($state === 2 && $this->proxyMethod === 2 && $buf === "\x05\x02" && isset(self::$_proxy['user'])) {
                 $this->proxyState = 3;
                 return true;
             }
@@ -421,7 +423,8 @@ class Connection
                     $this->proxyOut .= $host . "\x00";
                 }
             } elseif ($scheme === 'socks5' && $state === 1) {
-                $this->proxyOut = isset(self::$_proxy['user']) ? "\x05\x01\x02" : "\x05\x01\x00";
+                $this->proxyMethod = isset(self::$_proxy['user']) ? 2 : 0;
+                $this->proxyOut = "\x05\x01" . chr($this->proxyMethod);
             } elseif ($scheme === 'socks5' && $state === 3) {
                 $user = rawurldecode(self::$_proxy['user']);
                 $pass = rawurldecode(self::$_proxy['pass']);
@@ -491,6 +494,7 @@ class Connection
         $this->delSockRef();
         $this->lineBuffer = $this->proxyBuffer = $this->proxyOut = '';
         $this->proxyState = 0;
+        $this->proxyMethod = null;
         $this->proxyAccepted = false;
         $this->flag |= self::FLAG_NEW;
         if ($repeat === true) {
