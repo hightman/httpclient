@@ -48,6 +48,7 @@ class Processor
     public $finished;
 
     protected $headerOk, $timeBegin, $chunkLeft;
+    public $lastActivity;
 
     /**
      * Constructor
@@ -62,7 +63,7 @@ class Processor
         $this->key = $key;
         $this->res = new Response($req->getRawUrl());
         $this->finished = $this->headerOk = false;
-        $this->timeBegin = microtime(true);
+        $this->lastActivity = $this->timeBegin = microtime(true);
     }
 
     /**
@@ -71,7 +72,7 @@ class Processor
     public function __destruct()
     {
         if ($this->conn) {
-            $this->conn->close();
+            $this->conn->close(true);
         }
         $this->req = $this->cli = $this->res = $this->conn = null;
     }
@@ -83,13 +84,19 @@ class Processor
     public function getConn()
     {
         if ($this->conn === null) {
+            if (!$this->req->getUrlParams()) {
+                $this->res->error = 'Invalid HTTP URL';
+                $this->finish('INVALID URL');
+                return null;
+            }
             $this->conn = Connection::connect($this->req->getUrlParam('conn'), $this);
             if ($this->conn === false) {
-                $this->res->error = Connection::getLastError();
-                $this->finish();
+                $this->res->error = Connection::getLastError() ?: 'Connection failed';
+                $this->finish('BROKEN');
             } else {
                 if ($this->conn !== null) {
                     $this->conn->addWriteData($this->getRequestBuf());
+                    $this->lastActivity = microtime(true);
                 }
             }
         }
@@ -122,10 +129,10 @@ class Processor
     {
         $this->finished = true;
         if ($type === 'BROKEN') {
-            $this->res->error = Connection::getLastError();
+            $this->res->error = $this->res->error ?: (Connection::getLastError() ?: 'Connection failed');
         } else {
             if ($type !== 'NORMAL') {
-                $this->res->error = ucfirst(strtolower($type));
+                $this->res->error = $this->res->error ?: ucfirst(strtolower($type));
             }
         }
         // gzip decode
@@ -135,13 +142,16 @@ class Processor
         }
         // parser
         $this->res->timeCost = microtime(true) - $this->timeBegin;
-        $this->cli->runParser($this->res, $this->req, $this->key);
+        $hadConnection = (bool) $this->conn;
         // conn
         if ($this->conn) {
             // close conn
-            $close = $this->res->getHeader('connection');
+            $close = (string)$this->res->getHeader('connection');
             $this->conn->close($type !== 'NORMAL' || !strcasecmp($close, 'close'));
             $this->conn = null;
+        }
+        $this->cli->runParser($this->res, $this->req, $this->key);
+        if ($hadConnection) {
             // redirect
             if (($this->res->status === 301 || $this->res->status === 302)
                 && $this->res->numRedirected < $this->req->getMaxRedirect()

@@ -1,0 +1,16 @@
+<?php
+require dirname(__DIR__,2).'/httpclient.inc.php';
+use hightman\http\Client;
+use hightman\http\Request;
+error_reporting(E_ALL);set_error_handler(function($severity,$message,$file,$line){if(error_reporting()&$severity)throw new ErrorException($message,0,$severity,$file,$line);});
+function check($ok,$message){if(!$ok)throw new RuntimeException($message);echo "OK $message\n";}
+$c=new Client();$base='http://127.0.0.1:'.$argv[1];$c->setTimeout(.20);Client::$maxBurst=2;
+$start=microtime(true);$r=$c->mget(['slow'=>$base.'/stall','active'=>$base.'/trickle']);
+check($r['slow']->hasError()&&stripos($r['slow']->error,'timeout')!==false,'Inactive request times out independently');
+check(!$r['active']->hasError()&&$r['active']->body==='abcdef','Active neighboring transfer remains alive');
+check(microtime(true)-$start<.68,'No global timeout extension');
+$c->setTimeout(2);$c->setParser(function($response,$request){if(strpos($request->getUrl(),'/fast')!==false)throw new RuntimeException('expected callback error');});
+try{$c->mget([$base.'/fast',$base.'/stall']);throw new RuntimeException('callback did not throw');}catch(RuntimeException $e){check($e->getMessage()==='expected callback error','Callback error propagated');}
+$c->setParser(null);Client::$maxBurst=1;check($c->get($base.'/ok')->body==='ok','Outstanding sockets released after callback exception');
+check($c->exec(new Request('ftp://localhost'))->hasError(),'Invalid URL returns error response');
+check($c->exec(new Request())->hasError(),'Empty URL returns error response');

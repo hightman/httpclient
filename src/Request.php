@@ -138,7 +138,13 @@ class Request
     public function getUrlParams()
     {
         if ($this->_urlParams === null) {
+            if (!is_string($this->getUrl()) || $this->getUrl() === '') {
+                return false;
+            }
             $pa = @parse_url($this->getUrl());
+            if ($pa === false || !isset($pa['host'])) {
+                return false;
+            }
             $pa['scheme'] = isset($pa['scheme']) ? strtolower($pa['scheme']) : 'http';
             if ($pa['scheme'] !== 'http' && $pa['scheme'] !== 'https') {
                 return false;

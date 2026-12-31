@@ -171,8 +171,10 @@ class Connection
         if ($realClose === true) {
             Client::debug('close conn \'', $this->conn, '\': ', $this->sock);
             $this->flag &= ~self::FLAG_OPENED;
-            @fclose($this->sock);
-            $this->delSockRef();
+            if (is_resource($this->sock)) {
+                $this->delSockRef();
+                fclose($this->sock);
+            }
             $this->sock = false;
         } else {
             Client::debug('free conn \'', $this->conn, '\': ', $this->sock);
@@ -225,6 +227,7 @@ class Connection
             return $len;
         }
         $n = @fwrite($this->sock, $buf);
+        if ($n > 0) $this->touch();
         Client::debug('write data to socket: ', strlen($buf), ' = ', $n === false ? 'false' : $n);
         if ($n === 0 && $this->ioEmptyError()) {
             $n = false;
@@ -237,12 +240,20 @@ class Connection
      * Read one line (not contains \r\n at the end)
      * @return mixed line string, null when has not data, or false on error.
      */
+    private function touch()
+    {
+        if ($this->arg instanceof Processor) {
+            $this->arg->lastActivity = microtime(true);
+        }
+    }
+
     public function getLine()
     {
         $line = @stream_get_line($this->sock, 2048, "\n");
         if ($line === '' || $line === false) {
             $line = $this->ioEmptyError() ? false : null;
         } else {
+            $this->touch();
             $line = rtrim($line, "\r");
         }
         $this->ioFlagReset();
@@ -257,6 +268,7 @@ class Connection
     public function read($size = 8192)
     {
         $buf = @fread($this->sock, $size);
+        if (is_string($buf) && $buf !== '') $this->touch();
         if ($buf === '' || $buf === false) {
             $buf = $this->ioEmptyError() ? false : null;
         }
