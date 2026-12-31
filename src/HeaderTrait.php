@@ -10,8 +10,7 @@
 namespace hightman\http;
 
 /**
- * Http base operations
- * Handle cookie and other headers.
+ * Shared HTTP header, cookie matching and persistence operations.
  *
  * @author hightman
  * @since 1.0
@@ -25,7 +24,7 @@ trait HeaderTrait
     /**
      * Set http header or headers
      * @param mixed $key string key or key-value pairs to set multiple headers.
-     * @param string $value the header value when key is string, set null to remove header.
+     * @param string|int|array|null $value Header value or null to remove it.
      * @param boolean $toLower convert key to lowercase
      */
     public function setHeader($key, $value = null, $toLower = true)
@@ -50,7 +49,7 @@ trait HeaderTrait
     /**
      * Add http header or headers
      * @param mixed $key string key or key-value pairs to be added.
-     * @param string $value the header value when key is string.
+     * @param string|int|null $value Value to append. Null is ignored.
      * @param boolean $toLower convert key to lowercase
      */
     public function addHeader($key, $value = null, $toLower = true)
@@ -87,7 +86,12 @@ trait HeaderTrait
         $this->_headers = [];
     }
 
-    // Request tracks the provenance of generated headers and cached URL fields.
+    /**
+     * Request replaces this hook to invalidate cached URL data and distinguish
+     * caller-supplied headers from generated ones.
+     *
+     * @param string|null $key Header being changed, or null when clearing all headers.
+     */
     private function headerChanged($key)
     {
     }
@@ -96,7 +100,7 @@ trait HeaderTrait
      * Get a http header or all http headers
      * @param mixed $key the header key to be got, or null to get all headers
      * @param boolean $toLower convert key to lowercase
-     * @return array|string the header value, or headers array when key is null.
+     * @return array|string|int|null All headers, a single or repeated value, or null if absent.
      */
     public function getHeader($key = null, $toLower = true)
     {
@@ -124,10 +128,15 @@ trait HeaderTrait
     }
 
     /**
-     * Set a raw cookie. Optional positional arguments 6 and 7 are secure and hostOnly.
+     * Store a cookie without URL encoding.
+     *
+     * For compatibility with older overrides, secure and hostOnly are positional
+     * arguments 6 and 7 only. Both default to false. Overrides forwarding to the
+     * parent must pass these flags through to preserve cookie scope.
+     *
      * @param string $key cookie name
-     * @param string $value cookie value
-     * @param integer $expires cookie will be expired after this timestamp.
+     * @param string|null $value Cookie value or null to delete it.
+     * @param int|null $expires Unix expiry timestamp or null for a session cookie.
      * @param string $domain cookie domain
      * @param string $path cookie path
      */
@@ -157,7 +166,7 @@ trait HeaderTrait
     /**
      * Set a normal cookie
      * @param string $key cookie name
-     * @param string $value cookie value
+     * @param string|null $value Cookie value or null to delete it.
      */
     public function setCookie($key, $value)
     {
@@ -262,7 +271,8 @@ trait HeaderTrait
     }
 
     /**
-     * Apply cookies for request. Optional positional argument 2 is includeGlobal.
+     * Replace the request's Cookie header with matching cookies.
+     * Optional positional argument 2 (includeGlobal) defaults to true.
      * @param Request $req
      */
     public function applyCookie($req)
@@ -283,7 +293,12 @@ trait HeaderTrait
     }
 
     /**
-     * Optional positional arguments 3 and 4 are secure and includeGlobal.
+     * Optional positional arguments 3 and 4 are secure (default false)
+     * and includeGlobal (default true).
+     *
+     * @param string $host Origin hostname.
+     * @param string $path Request path.
+     * @return string[] Cookie pairs indexed by name, preferring the most specific path.
      */
     public function fetchCookieToSend($host, $path)
     {

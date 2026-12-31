@@ -10,35 +10,34 @@
 namespace hightman\http;
 
 /**
- * Http processor
- * Handle requests
+ * Manage one request and all its redirect hops within the client event loop.
  * @author hightman
  * @since 1.0
  */
 class Processor
 {
     /**
-     * @var string request key
+     * @var int|string|null Batch key or null for a single request.
      */
     public $key;
 
     /**
-     * @var Client client object
+     * @var Client|null Client retained until the final hop completes.
      */
     public $cli;
 
     /**
-     * @var Request request object
+     * @var Request|null Current request, released after the final hop.
      */
     public $req;
 
     /**
-     * @var Response response object
+     * @var Response Response reused across redirect hops.
      */
     public $res;
 
     /**
-     * @var Connection
+     * @var Connection|null|false Null while queued or released, false on connection failure.
      */
     public $conn = null;
 
@@ -59,7 +58,7 @@ class Processor
      * Constructor
      * @param Client $cli
      * @param Request $req
-     * @param string|integer $key
+     * @param int|string|null $key
      */
     public function __construct($cli, $req, $key = null)
     {
@@ -73,7 +72,12 @@ class Processor
         $this->deadline = $budget === null ? null : $this->timeBegin + $budget;
     }
 
-    /** Queued requests have a total deadline but no inactivity timer. */
+    /**
+     * Queued requests have a total deadline but no inactivity timer.
+     *
+     * @param float|null $timeout Inactivity limit in seconds, or null to disable it.
+     * @return float|null Earliest applicable Unix timestamp in seconds, or null if none.
+     */
     public function nextDeadline($timeout)
     {
         $deadline = $this->deadline;
@@ -102,8 +106,9 @@ class Processor
     }
 
     /**
-     * Get connection
-     * @return Connection the connection object, returns null if the connection fails or need to queue.
+     * Acquire a connection and prepare the request for writing.
+     *
+     * @return Connection|null|false Null while queued or after early completion, false on connection failure.
      */
     public function getConn()
     {
@@ -151,8 +156,15 @@ class Processor
     }
 
     /**
-     * Finish the processor
-     * @param string $type finish type, supports: NORMAL, BROKEN, TIMEOUT
+     * Complete one hop and decide whether the processor needs another.
+     *
+     * Release the connection before invoking the callback. The callback
+     * can change the response or request a redirect, so inspect Location
+     * after it returns. Only the hop state resets on a redirect. The total
+     * deadline and elapsed time span the entire chain.
+     *
+     * @param string $type NORMAL, BROKEN, TIMEOUT, INVALID URL, INVALID REQUEST,
+     *     PROTOCOL ERROR, NO AVAILABLE CONNECTION or SELECT ERROR.
      */
     public function finish($type = 'NORMAL')
     {
@@ -192,12 +204,9 @@ class Processor
                 $this->res->body = $decoded;
             }
         }
-        // parser
         $this->res->timeCost = microtime(true) - $this->timeBegin;
         $hadConnection = (bool) $this->conn;
-        // conn
         if ($this->conn) {
-            // close conn
             $close = strtolower(implode(',', (array) $this->res->getHeader('connection')));
             $requestClose = strtolower(implode(',', (array) ($this->req->getHeader('connection') ?: $this->cli->getHeader('connection'))));
             $tokens = preg_split('/\s*,\s*/', $close);
@@ -211,7 +220,6 @@ class Processor
         }
         $this->cli->runParser($this->res, $this->req, $this->key);
         if ($hadConnection) {
-            // redirect
             if ($type === 'NORMAL' && !$this->res->hasError()
                 && in_array($this->res->status, [301, 302, 303, 307, 308], true)
                 && $this->res->numRedirected < $this->req->getMaxRedirect()
@@ -550,10 +558,9 @@ class Processor
             $header .= '?' . $pa['query'];
         }
         $header .= ' HTTP/1.1' . Client::CRLF;
-        // body (must call prior than headers)
+        // Encoding the body can generate Content-Type and Content-Length.
         $body = $req->getBody();
         Client::debug('request body(', strlen($body) . ')');
-        // header
         $cli->applyCookie($req);
         if (!preg_match('/^[!#$%&\'*+.^_`|~0-9A-Z-]+$/D', $req->getMethod()) || preg_match('/[\x00-\x20\x7f]/', $pa['path'] . (isset($pa['query']) ? $pa['query'] : ''))) {
             throw new \InvalidArgumentException('Invalid request method or target');

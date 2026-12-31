@@ -10,7 +10,7 @@
 namespace hightman\http;
 
 /**
- * Http request
+ * HTTP request
  *
  * @author hightman
  * @since 1.0
@@ -20,7 +20,7 @@ class Request
     use HeaderTrait;
 
     /**
-     * @var array context options of connection, now supports: ssl,socket
+     * @var array|null Stream context options merged into connection defaults.
      * @see https://www.php.net/manual/en/context.php
      */
     public $contextOptions;
@@ -60,8 +60,8 @@ class Request
 
     /**
      * Constructor
-     * @param string $url the request URL.
-     * @param string $method the request method.
+     * @param string|null $url Initial request URL.
+     * @param string|null $method Request method, defaulting to GET.
      */
     public function __construct($url = null, $method = null)
     {
@@ -101,7 +101,7 @@ class Request
     }
 
     /**
-     * @return string raw url
+     * @return string|null URL as supplied by the caller, or null before initialization.
      */
     public function getRawUrl()
     {
@@ -110,7 +110,7 @@ class Request
 
     /**
      * Get request URL
-     * @return string request url after handling
+     * @return string|null Normalized URL, or null before initialization.
      */
     public function getUrl()
     {
@@ -119,7 +119,7 @@ class Request
 
     /**
      * Set request URL
-     * Relative url will be converted to full url by adding host and protocol.
+     * Relative paths are resolved when the server provides HTTP_HOST.
      * @param string $url raw url
      */
     public function setUrl($url)
@@ -139,8 +139,13 @@ class Request
     }
 
     /**
-     * Get url parameters
-     * @return array the parameters parsed from URL, or false on error
+     * Prepare and cache the URL fields used to open the connection.
+     *
+     * The first call after invalidation may resolve DNS and generate Host
+     * and Authorization headers. originHost identifies the URL host even
+     * when the caller supplies a different Host header.
+     *
+     * @return array|false Parsed and derived fields, or false for an invalid URL.
      */
     public function getUrlParams()
     {
@@ -190,7 +195,7 @@ class Request
     /**
      * Get url parameter by key
      * @param string $key parameter name
-     * @return string the parameter value or null if non-exists.
+     * @return mixed URL field value, or null for an absent key or invalid URL.
      */
     public function getUrlParam($key)
     {
@@ -221,9 +226,12 @@ class Request
     }
 
     /**
-     * Get http request body
-     * Appending post fields and files.
-     * @return string request body
+     * Prepare the body before collecting headers for transmission.
+     *
+     * Form encoding can generate Content-Type and Content-Length. The
+     * encoded form is cached so multipart boundaries match the body.
+     *
+     * @return string Request payload.
      */
     public function getBody()
     {
@@ -252,7 +260,7 @@ class Request
 
     /**
      * Set http request body
-     * @param string $body content string.
+     * @param string|null $body Explicit payload or null to clear it.
      */
     public function setBody($body)
     {
@@ -262,7 +270,7 @@ class Request
     }
 
     /**
-     * Set http request body as Json
+     * Encode the request body as JSON.
      * @param mixed $data json data
      * @throws \InvalidArgumentException if the value cannot be encoded
      */
@@ -301,7 +309,7 @@ class Request
      * Add file to be uploaded for request use POST
      * @param string $key field name.
      * @param string $file file path to be uploaded.
-     * @param string $content file content, default to null and read from file.
+     * @param string|null $content File contents or null to read from disk.
      * @throws \InvalidArgumentException if the specified file cannot be read
      */
     public function addPostFile($key, $file, $content = null)
@@ -350,23 +358,42 @@ class Request
         return $data;
     }
 
-    /** Wall-clock budget in seconds, including queue time and redirects. */
+    /**
+     * Set the time budget across queueing, connection setup and redirects.
+     *
+     * The event loop checks the deadline between operations. Synchronous
+     * DNS resolution and callbacks can run past it.
+     *
+     * @param float|null $seconds Null disables the deadline. Negative values become zero.
+     * @return void
+     */
     public function setTotalTimeout($seconds)
     {
         $this->_totalTimeout = $seconds === null ? null : max(0.0, (float) $seconds);
     }
 
+    /**
+     * @return float|null Total budget in seconds, or null if disabled.
+     */
     public function getTotalTimeout()
     {
         return $this->_totalTimeout;
     }
 
-    /** Bound both the received entity and the decoded body of each response. */
+    /**
+     * Limit both the received entity and the decoded body on each response.
+     *
+     * @param int|null $bytes Null disables the limit. Negative values become zero.
+     * @return void
+     */
     public function setMaxResponseBytes($bytes)
     {
         $this->_maxResponseBytes = $bytes === null ? null : max(0, (int) $bytes);
     }
 
+    /**
+     * @return int|null Maximum body size in bytes, or null if unlimited.
+     */
     public function getMaxResponseBytes()
     {
         return $this->_maxResponseBytes;

@@ -46,21 +46,25 @@ class Connection
     private static $_lastError;
 
     /**
-     * @var int proxy state
+     * Odd states send a frame. A completed write advances to the next even state.
+     * States 1/2 negotiate the initial request, 3/4 authenticate SOCKS5,
+     * and 5/6 open the SOCKS5 tunnel. State 8 resumes TLS on readable events.
+     *
+     * @var int Zero when no proxy negotiation is pending.
      */
     public $proxyState = 0;
 
     /**
-     * @var array proxy setting
+     * @var array|null Proxy configuration shared by all clients.
      */
     private static $_proxy = null;
 
     /**
      * Set socks5 proxy server
-     * @param string $host proxy server address, passed null to disable
+     * @param string|null $host Proxy server address or null to disable.
      * @param int $port proxy server port, default to 1080
-     * @param string $user authentication username
-     * @param string $pass authentication password
+     * @param string|null $user Authentication username.
+     * @param string|null $pass Authentication password.
      * @deprecated use `useProxy` instead
      */
     public static function useSocks5($host, $port = 1080, $user = null, $pass = null)
@@ -83,7 +87,7 @@ class Connection
      *   - socks4: socks4://127.0.0.1:1080
      *   - http with authentication: http://user:pass@127.0.0.1:8080
      *   - http without authentication: 127.0.0.1:1080
-     * @param string $url proxy setting URL
+     * @param string|null $url Proxy URL or null to disable proxying.
      */
     public static function useProxy($url)
     {
@@ -123,10 +127,11 @@ class Connection
     }
 
     /**
-     * Create connection, with built-in pool.
-     * @param string $conn connection string, like `protocol://host:port`.
-     * @param mixed $arg external argument, fetched by `[[getExArg()]]`
-     * @return static the connection object, null if it reaches the upper limit of concurrent, or false on failure.
+     * Acquire a connection from the pool or start an asynchronous connection.
+     *
+     * @param string $conn Transport endpoint such as tcp://127.0.0.1:80.
+     * @param mixed $arg Owner returned by getExArg(). A Processor supplies request options.
+     * @return Connection|null|false Null when the pool is busy, false on failure.
      */
     public static function connect($conn, $arg = null)
     {
@@ -258,7 +263,7 @@ class Connection
     /**
      * Find connection object by socket, used after stream_select()
      * @param resource $sock
-     * @return Connection the connection object or null if not found.
+     * @return Connection|null Connection registered for this socket.
      */
     public static function findBySock($sock)
     {
@@ -268,7 +273,7 @@ class Connection
 
     /**
      * Get last error
-     * @return string the last error message.
+     * @return string|null Most recent connection error, shared across the pool.
      */
     public static function getLastError()
     {
@@ -310,7 +315,7 @@ class Connection
 
     /**
      * Append writing cache
-     * @param $buf string data content.
+     * @param string $buf Data to append to the write buffer.
      */
     public function addWriteData($buf)
     {
@@ -333,9 +338,10 @@ class Connection
     }
 
     /**
-     * Write data to socket
-     * @param string $buf the string to be written, passing null to flush cache.
-     * @return mixed the number of bytes were written, 0 if the buffer is full, or false on error.
+     * Write directly or advance the pending proxy or request write.
+     *
+     * @param string|null $buf Pass null to flush pending data.
+     * @return int|false Bytes written, zero for no progress, or false on failure.
      */
     public function write($buf = null)
     {
@@ -375,8 +381,9 @@ class Connection
     }
 
     /**
-     * Read one line (not contains \r\n at the end)
-     * @return mixed line string, null when has not data, or false on error.
+     * Read one line, retaining partial data across calls.
+     *
+     * @return string|null|false Line without its terminator, null while incomplete, or false on EOF or error.
      */
     public function getLine()
     {
@@ -403,7 +410,7 @@ class Connection
     /**
      * Read data from socket
      * @param int $size the max number of bytes to be read.
-     * @return mixed the read string, null when has not data, or false on error.
+     * @return string|null|false Data, null while waiting, or false on EOF or error.
      */
     public function read($size = 8192)
     {
@@ -517,6 +524,9 @@ class Connection
         return $this->continueTls();
     }
 
+    /**
+     * @return float|null Unix timestamp in seconds while proxy TLS is pending.
+     */
     public function getHandshakeDeadline()
     {
         return $this->proxyState === self::PROXY_TLS ? $this->tlsDeadline : null;
@@ -524,7 +534,7 @@ class Connection
 
     /**
      * Write data for proxy communication
-     * @return mixed
+     * @return int|false Bytes written for the current frame, or false on failure.
      */
     public function proxyWrite()
     {
@@ -619,7 +629,7 @@ class Connection
 
     /**
      * @param boolean $repeat whether it is repeat connection
-     * @return resource the connection socket
+     * @return resource|false Socket or false if opening it failed.
      */
     protected function openSock($repeat = false)
     {

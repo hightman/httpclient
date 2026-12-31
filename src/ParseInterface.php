@@ -18,10 +18,15 @@ namespace hightman\http;
 interface ParseInterface
 {
     /**
-     * Parse HTTP response
-     * @param Response $res the resulting response
-     * @param Request $req the request to be parsed
-     * @param string $key the index key of request
+     * Handle a response before the client decides whether to follow a redirect.
+     *
+     * The client resets the same Response object for the next hop.
+     * Clone it here to retain a snapshot of an intermediate response.
+     *
+     * @param Response $res Response for this hop, including any transport error.
+     * @param Request $req Request for this hop.
+     * @param int|string|null $key Batch key or null for a single request.
+     * @return void
      */
     public function parse(Response $res, Request $req, $key);
 }

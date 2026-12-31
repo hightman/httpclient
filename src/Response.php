@@ -10,7 +10,7 @@
 namespace hightman\http;
 
 /**
- * Http response
+ * HTTP response
  *
  * @author hightman
  * @since 1.0
@@ -23,11 +23,11 @@ class Response
      */
     public $status;
     /**
-     * @var string response status line, such as 'Not Found', 'Forbidden' ...
+     * @var string Reason phrase, such as 'Not Found', 'Forbidden' ...
      */
     public $statusText;
     /**
-     * @var string error message, null if has not error.
+     * @var string|null Transport or callback error message.
      */
     public $error;
     /**
@@ -35,27 +35,37 @@ class Response
      */
     public $body;
     /**
-     * @var float time cost to complete this request.
+     * @var float Elapsed seconds since the original request started, including previous hops.
      */
     public $timeCost;
     /**
-     * @var string raw request url.
+     * @var string|null Original request URL.
      */
     public $url;
     /**
      * @var integer number of redirects
      */
     public $numRedirected = 0;
+    /** @var string|null URL of the current hop once processed. */
     public $effectiveUrl;
+    /** @var string|null Machine-readable failure code. */
     public $errorCode;
+    /** @var string|null Processing stage where the failure occurred. */
     public $errorPhase;
 
+    /**
+     * @return string|null Last processed URL, falling back to the original URL.
+     */
     public function getEffectiveUrl()
     {
         return $this->effectiveUrl === null ? $this->url : $this->effectiveUrl;
     }
 
-    /** A transport failure is distinct from a valid HTTP error response. */
+    /**
+     * An HTTP error status alone does not indicate a transport failure.
+     *
+     * @return array{code:string,phase:string,message:string}|null Failure details or null on success.
+     */
     public function getErrorInfo()
     {
         if (!$this->hasError()) {
@@ -70,7 +80,7 @@ class Response
 
     /**
      * Constructor
-     * @param string $url
+     * @param string|null $url Original request URL.
      */
     public function __construct($url)
     {
@@ -97,7 +107,7 @@ class Response
     }
 
     /**
-     * Reset object
+     * Clear per-hop data while retaining the original URL and redirect count.
      */
     public function reset()
     {
@@ -127,8 +137,10 @@ class Response
     }
 
     /**
-     * Get json response data
-     * @return mixed
+     * Decode a JSON body with objects represented as associative arrays.
+     *
+     * @return mixed Decoded value, false for a non-JSON media type, or null on malformed JSON.
+     * @see decodeJsonOrFail()
      */
     public function getJson()
     {
@@ -138,7 +150,12 @@ class Response
         return json_decode($this->body, true);
     }
 
-    /** Decode a JSON response without conflating null, false and parse failures. */
+    /**
+     * Decode JSON while preserving valid null and false values.
+     *
+     * @return mixed Decoded value with JSON objects represented as associative arrays.
+     * @throws \UnexpectedValueException If the media type is not JSON or decoding fails.
+     */
     public function decodeJsonOrFail()
     {
         if (!$this->hasJsonContentType()) {

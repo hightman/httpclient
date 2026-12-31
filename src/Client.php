@@ -23,7 +23,7 @@ class Client
     const CRLF = "\r\n";
 
     /**
-     * @var int the maximum number of concurrent connections for same host and port pair.
+     * @var int Maximum concurrent connections per pool (address, proxy, context and TLS host).
      */
     public static $maxBurst = 10;
 
@@ -63,7 +63,7 @@ class Client
 
     /**
      * Constructor
-     * @param callable $p response parse handler
+     * @param callable|ParseInterface|null $p Handler for each response, including redirect hops.
      */
     public function __construct($p = null)
     {
@@ -72,8 +72,7 @@ class Client
     }
 
     /**
-     * Destructor
-     * Export and save all cookies.
+     * Merge unexpired persistent cookies into the configured file.
      */
     public function __destruct()
     {
@@ -84,14 +83,19 @@ class Client
 
     /**
      * Set the inactivity timeout for each active request (null disables it)
-     * @param float $sec seconds, decimal support
+     * @param float|null $sec Idle time in seconds. Negative values are clamped to zero.
      */
     public function setTimeout($sec)
     {
         $this->_timeout = $sec === null ? null : max(0.0, (float) $sec);
     }
 
-    /** Limit active requests across pools in a single exec() call. */
+    /**
+     * Limit active requests across all connection pools in one exec() call.
+     *
+     * @param int|null $limit Values below one become one. Null leaves only the per-pool limit.
+     * @return void
+     */
     public function setMaxConcurrency($limit)
     {
         $this->_maxConcurrency = $limit === null ? null : max(1, (int) $limit);
@@ -110,7 +114,7 @@ class Client
 
     /**
      * Set response parse handler
-     * @param callable $p parse handler
+     * @param callable|ParseInterface|null $p Pass null to clear the handler.
      */
     public function setParser($p)
     {
@@ -123,7 +127,7 @@ class Client
      * Run parse handler
      * @param Response $res response object
      * @param Request $req request object
-     * @param mixed $key the key string of multi request
+     * @param int|string|null $key Batch key or null for a single request.
      */
     public function runParser($res, $req, $key = null)
     {
@@ -147,10 +151,11 @@ class Client
     }
 
     /**
-     * Shortcut of HEAD request
-     * @param string $url request URL string.
-     * @param array $params query params appended to URL.
-     * @return Response result response object.
+     * Send a HEAD request or a keyed batch of HEAD requests.
+     *
+     * @param string|string[] $url URL or list of URLs.
+     * @param array $params Query parameters appended to each URL.
+     * @return Response|Response[]|false A response, a keyed batch, or false for an empty batch.
      */
     public function head($url, $params = [])
     {
@@ -161,10 +166,11 @@ class Client
     }
 
     /**
-     * Shortcut of HEAD multiple requests in parallel
-     * @param array $urls request URL list.
-     * @param array $params query params appended to each URL.
-     * @return Response[] result response objects associated with key of URL.
+     * Send multiple HEAD requests in parallel.
+     *
+     * @param string[] $urls URLs indexed by request key.
+     * @param array $params Query parameters appended to each URL.
+     * @return Response[]|false Responses indexed by input key, or false for an empty batch.
      */
     public function mhead($urls, $params = [])
     {
@@ -172,10 +178,11 @@ class Client
     }
 
     /**
-     * Shortcut of GET request
-     * @param string $url request URL string.
-     * @param array $params extra query params, appended to URL.
-     * @return Response result response object.
+     * Send a GET request or a keyed batch of GET requests.
+     *
+     * @param string|string[] $url URL or list of URLs.
+     * @param array $params Query parameters appended to each URL.
+     * @return Response|Response[]|false A response, a keyed batch, or false for an empty batch.
      */
     public function get($url, $params = [])
     {
@@ -186,10 +193,11 @@ class Client
     }
 
     /**
-     * Shortcut of GET multiple requests in parallel
-     * @param array $urls request URL list.
-     * @param array $params query params appended to each URL.
-     * @return Response[] result response objects associated with key of URL.
+     * Send multiple GET requests in parallel.
+     *
+     * @param string[] $urls URLs indexed by request key.
+     * @param array $params Query parameters appended to each URL.
+     * @return Response[]|false Responses indexed by input key, or false for an empty batch.
      */
     public function mget($urls, $params = [])
     {
@@ -197,10 +205,11 @@ class Client
     }
 
     /**
-     * Shortcut of DELETE request
-     * @param string $url request URL string.
-     * @param array $params extra query params, appended to URL.
-     * @return Response result response object.
+     * Send a DELETE request or a keyed batch of DELETE requests.
+     *
+     * @param string|string[] $url URL or list of URLs.
+     * @param array $params Query parameters appended to each URL.
+     * @return Response|Response[]|false A response, a keyed batch, or false for an empty batch.
      */
     public function delete($url, $params = [])
     {
@@ -211,10 +220,11 @@ class Client
     }
 
     /**
-     * Shortcut of DELETE multiple requests in parallel
-     * @param array $urls request URL list.
-     * @param array $params query params appended to each URL.
-     * @return Response[] result response objects associated with key of URL.
+     * Send multiple DELETE requests in parallel.
+     *
+     * @param string[] $urls URLs indexed by request key.
+     * @param array $params Query parameters appended to each URL.
+     * @return Response[]|false Responses indexed by input key, or false for an empty batch.
      */
     public function mdelete($urls, $params = [])
     {
@@ -250,10 +260,10 @@ class Client
     }
 
     /**
-     * Shortcut of GET restful request as json format
+     * Send a GET request and decode the JSON response.
      * @param string $url request URL string.
      * @param array $params extra query params, appended to URL.
-     * @return mixed decoded JSON value or false for a non-JSON response.
+     * @return mixed Decoded value, false for a non-JSON media type, or null on malformed JSON.
      */
     public function getJson($url, $params = [])
     {
@@ -264,10 +274,11 @@ class Client
     }
 
     /**
-     * Shortcut of POST restful request as json format
+     * Send a POST request and decode the JSON response.
      * @param string $url request URL string.
-     * @param array $params request json data to be post.
-     * @return mixed decoded JSON value or false for a non-JSON response.
+     * @param mixed $params Value to encode as JSON.
+     * @throws \InvalidArgumentException If JSON encoding fails.
+     * @return mixed Decoded value, false for a non-JSON media type, or null on malformed JSON.
      */
     public function postJson($url, $params = [])
     {
@@ -279,10 +290,11 @@ class Client
     }
 
     /**
-     * Shortcut of PUT restful request as json format
+     * Send a PUT request and decode the JSON response.
      * @param string $url request URL string.
-     * @param array $params request json data to be put.
-     * @return mixed decoded JSON value or false for a non-JSON response.
+     * @param mixed $params Value to encode as JSON.
+     * @throws \InvalidArgumentException If JSON encoding fails.
+     * @return mixed Decoded value, false for a non-JSON media type, or null on malformed JSON.
      */
     public function putJson($url, $params = [])
     {
@@ -294,9 +306,13 @@ class Client
     }
 
     /**
-     * Execute http requests
-     * @param Request|Request[] $req the request object, or array of multiple requests
-     * @return Response|Response[] result response object, or response array for multiple requests
+     * Run one request or a batch, preserving the input keys.
+     *
+     * Callbacks run for each hop before redirects are followed. A thrown
+     * exception aborts the remaining requests and propagates to the caller.
+     *
+     * @param Request|Request[] $req Batch entries other than Request objects are ignored.
+     * @return Response|Response[]|false False if there are no requests to run.
      */
     public function exec($req)
     {
@@ -317,7 +333,7 @@ class Client
         try {
             // loop to process
             while (true) {
-                // Build the select sets and find the earliest active request deadline.
+                // Queued requests can expire while all connection slots are busy.
                 $rfds = $wfds = [];
                 $nextDeadline = $xfds = null;
                 $active = 0;
