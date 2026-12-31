@@ -28,6 +28,7 @@ class Connection
     const FLAG_SELECT = 0x20;
 
     protected $outBuf, $outLen;
+    private $lineBuffer = '';
     protected $arg, $sock, $conn, $flag = 0;
     private static $_objs = [];
     private static $_refs = [];
@@ -171,9 +172,12 @@ class Connection
         if ($realClose === true) {
             Client::debug('close conn \'', $this->conn, '\': ', $this->sock);
             $this->flag &= ~self::FLAG_OPENED;
-            @fclose($this->sock);
-            $this->delSockRef();
+            if (is_resource($this->sock)) {
+                $this->delSockRef();
+                fclose($this->sock);
+            }
             $this->sock = false;
+            $this->lineBuffer = '';
         } else {
             Client::debug('free conn \'', $this->conn, '\': ', $this->sock);
         }
@@ -239,11 +243,20 @@ class Connection
      */
     public function getLine()
     {
-        $line = @stream_get_line($this->sock, 2048, "\n");
-        if ($line === '' || $line === false) {
+        $part = @fgets($this->sock, 8193);
+        if ($part === false || $part === '') {
             $line = $this->ioEmptyError() ? false : null;
         } else {
-            $line = rtrim($line, "\r");
+            $this->lineBuffer .= $part;
+            if (strlen($this->lineBuffer) > 65536) {
+                self::$_lastError = 'HTTP header line too long';
+                $line = false;
+            } elseif (substr($this->lineBuffer, -1) === "\n") {
+                $line = rtrim($this->lineBuffer, "\r\n");
+                $this->lineBuffer = '';
+            } else {
+                $line = null;
+            }
         }
         $this->ioFlagReset();
         return $line;
@@ -256,7 +269,7 @@ class Connection
      */
     public function read($size = 8192)
     {
-        $buf = @fread($this->sock, $size);
+        $buf = @fread($this->sock, max(1, min(8192, $size)));
         if ($buf === '' || $buf === false) {
             $buf = $this->ioEmptyError() ? false : null;
         }

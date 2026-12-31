@@ -206,12 +206,12 @@ class Request
     public function getBody()
     {
         $body = '';
-        if ($this->_method === 'POST' || $this->_method === 'PUT') {
+        if ($this->_body !== null || in_array($this->_method, ['POST', 'PUT', 'PATCH'], true)) {
             if ($this->_body === null) {
                 $this->_body = $this->getPostBody();
             }
             $this->setHeader('content-length', strlen($this->_body));
-            $body = $this->_body . Client::CRLF;
+            $body = $this->_body;
         }
         return $body;
     }
@@ -222,8 +222,8 @@ class Request
      */
     public function setBody($body)
     {
-        $this->_body = $body;
-        $this->setHeader('content-length', $body === null ? null : strlen($body));
+        $this->_body = $body === null ? null : (string) $body;
+        $this->setHeader('content-length', $this->_body === null ? null : strlen($this->_body));
     }
 
     /**
