@@ -197,11 +197,6 @@ class Connection
         return $obj;
     }
 
-    /**
-     * Find connection object by socket, used after stream_select()
-     * @param resource $sock
-     * @return Connection the connection object or null if not found.
-     */
     private static function poolIdentity($value)
     {
         // Stream context options can contain resources or callbacks. Do not
@@ -257,6 +252,11 @@ class Connection
         }
     }
 
+    /**
+     * Find connection object by socket, used after stream_select()
+     * @param resource $sock
+     * @return Connection the connection object or null if not found.
+     */
     public static function findBySock($sock)
     {
         $sock = strval($sock);
@@ -280,7 +280,11 @@ class Connection
     {
         $this->arg = null;
         $this->flag &= ~self::FLAG_BUSY;
-        if ($realClose === true || !$this->sock || $this->hasDataToWrite()) {
+        // Decide before dropping the buffer: a partial write cannot be pooled.
+        $discard = $realClose === true || !$this->sock || $this->hasDataToWrite();
+        $this->outBuf = null;
+        $this->outLen = 0;
+        if ($discard) {
             Client::debug('close conn \'', $this->conn, '\': ', $this->sock);
             if (is_resource($this->sock)) {
                 $this->delSockRef();
@@ -347,7 +351,11 @@ class Connection
             return $len;
         }
         $n = @fwrite($this->sock, $buf);
-        if ($n > 0) $this->touch();
+        if ($n === false) {
+            self::$_lastError = 'Socket write failed: ' . self::lastPhpError();
+        } elseif ($n > 0) {
+            $this->touch();
+        }
         Client::debug('write data to socket: ', strlen($buf), ' = ', $n === false ? 'false' : $n);
         if ($n === 0 && $this->ioEmptyError()) {
             $n = false;
@@ -356,10 +364,6 @@ class Connection
         return $n;
     }
 
-    /**
-     * Read one line (not contains \r\n at the end)
-     * @return mixed line string, null when has not data, or false on error.
-     */
     private function touch()
     {
         if ($this->arg instanceof Processor) {
@@ -367,6 +371,10 @@ class Connection
         }
     }
 
+    /**
+     * Read one line (not contains \r\n at the end)
+     * @return mixed line string, null when has not data, or false on error.
+     */
     public function getLine()
     {
         $part = @fgets($this->sock, 8193);
@@ -397,7 +405,9 @@ class Connection
     public function read($size = 8192)
     {
         $buf = @fread($this->sock, max(1, min(8192, $size)));
-        if (is_string($buf) && $buf !== '') $this->touch();
+        if (is_string($buf) && $buf !== '') {
+            $this->touch();
+        }
         if ($buf === '' || $buf === false) {
             $buf = $this->ioEmptyError() ? false : null;
         }

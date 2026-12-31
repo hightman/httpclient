@@ -13,6 +13,11 @@ require_once __DIR__ . '/../SocketReads.php';
 /** Inject a local stream pair without opening an external connection. */
 final class StreamConnection extends Connection
 {
+    public function bufferedBytes(): int
+    {
+        return strlen((string) $this->outBuf);
+    }
+
     public function __construct($stream, $arg = null)
     {
         parent::__construct('tcp://127.0.0.1:0');
@@ -287,4 +292,17 @@ final class ConnectionTest extends TestCase
         self::assertSame('HTTP header line too long', Connection::getLastError());
     }
 
+    public function testReleaseDropsWriteBufferOnBothClosePaths(): void
+    {
+        foreach ([false, true] as $abort) {
+            [$conn, $peer] = $this->pair();
+            $conn->addWriteData('sent');
+            if (!$abort) {
+                self::assertSame(4, $conn->write());
+            }
+            $conn->close($abort);
+            self::assertSame(0, $conn->bufferedBytes());
+            self::assertSame(!$abort, is_resource($conn->getSock()));
+        }
+    }
 }
