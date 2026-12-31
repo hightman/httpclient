@@ -28,6 +28,15 @@ class Connection
     const FLAG_SELECT = 0x20;
 
     protected $outBuf, $outLen;
+    private $lineBuffer = '';
+    private $proxyBuffer = '';
+    private $proxyOut = '';
+    private $proxyOutNext = 0;
+    private $proxyMethod = null;
+    private $proxyAccepted = false;
+    private $proxy;
+    private $context;
+    private $lastUsed = 0;
     protected $arg, $sock, $conn, $flag = 0;
     private static $_objs = [];
     private static $_refs = [];
@@ -53,9 +62,13 @@ class Connection
      */
     public static function useSocks5($host, $port = 1080, $user = null, $pass = null)
     {
+        if ($host === null || $host === '') {
+            self::useProxy(null);
+            return;
+        }
         $url = 'socks5://';
         if ($user !== null && $pass !== null) {
-            $url .= $user . ':' . $pass . '@';
+            $url .= rawurlencode($user) . ':' . rawurlencode($pass) . '@';
         }
         $url .= $host . ':' . $port;
         self::useProxy($url);
@@ -73,7 +86,13 @@ class Connection
     {
         self::$_proxy = null;
         if (!empty($url)) {
+            if (!strpos($url, '://')) {
+                $url = 'http://' . $url;
+            }
             $pa = parse_url($url);
+            if ($pa === false || empty($pa['host'])) {
+                return;
+            }
             if (!isset($pa['scheme'])) {
                 $pa['scheme'] = 'http';
             } else {
@@ -93,9 +112,9 @@ class Connection
             }
             if (in_array($pa['scheme'], ['http', 'socks4', 'socks5'])) {
                 self::$_proxy = $pa;
-                Client::debug('use proxy: ', $url);
+                Client::debug('use proxy: ', $pa['scheme'], '://', $pa['host'], ':', $pa['port']);
             } else {
-                Client::debug('invalid proxy url: ', $url);
+                Client::debug('invalid proxy URL');
             }
         }
     }
@@ -108,30 +127,68 @@ class Connection
      */
     public static function connect($conn, $arg = null)
     {
-        $obj = null;
-        if (!isset(self::$_objs[$conn])) {
-            self::$_objs[$conn] = [];
+        if (!is_string($conn) || $conn === '') {
+            self::$_lastError = 'Invalid URL';
+            return false;
         }
-        foreach (self::$_objs[$conn] as $tmp) {
+        self::prunePool();
+        self::$_lastError = null;
+        $proxy = self::$_proxy;
+        $context = ['ssl' => ['verify_peer' => true, 'verify_peer_name' => true]];
+        $host = null;
+        if ($arg instanceof Processor) {
+            $req = $arg->req;
+            $proxy = $req->disableProxy ? null : $proxy;
+            $host = $req->getUrlParam('originHost');
+            if (strncmp($conn, 'ssl:', 4) === 0) {
+                $context['ssl']['peer_name'] = $host;
+            }
+            if (is_array($req->contextOptions)) {
+                $context = array_replace_recursive($context, $req->contextOptions);
+            }
+        } elseif (strncmp($conn, 'ssl:', 4) === 0) {
+            $context['ssl']['peer_name'] = parse_url($conn, PHP_URL_HOST);
+        }
+        // Preserve IP-based sharing for plain HTTP, but never mix TLS identities,
+        // proxy routes or differing stream context settings.
+        $identity = [$conn, $proxy, $context, strncmp($conn, 'ssl:', 4) === 0 ? $host : null];
+        $key = self::poolIdentity($identity);
+        $obj = null;
+        if (!isset(self::$_objs[$key])) {
+            self::$_objs[$key] = [];
+        }
+        $busy = 0;
+        foreach (self::$_objs[$key] as $tmp) {
+            if ($tmp->flag & self::FLAG_BUSY) {
+                ++$busy;
+            }
+        }
+        if ($busy >= max(1, (int) Client::$maxBurst)) {
+            return null;
+        }
+        foreach (self::$_objs[$key] as $tmp) {
             if (!($tmp->flag & self::FLAG_BUSY)) {
-                Client::debug('reuse conn \'', $tmp->conn, '\': ', $tmp->sock);
+                // Detect connections closed while idle, and discard old idle sockets.
+                if (is_resource($tmp->sock) && ($tmp->lastUsed + Client::$idleTimeout < microtime(true) || feof($tmp->sock))) {
+                    $tmp->close(true);
+                }
                 $obj = $tmp;
                 break;
             }
         }
-        if ($obj === null && count(self::$_objs[$conn]) < Client::$maxBurst) {
+        if ($obj === null && count(self::$_objs[$key]) < max(1, (int) Client::$maxBurst)) {
             $obj = new self($conn);
-            self::$_objs[$conn][] = $obj;
-            Client::debug('create conn \'', $conn, '\'');
+            $obj->proxy = $proxy;
+            $obj->context = $context;
+            self::$_objs[$key][] = $obj;
         }
         if ($obj !== null) {
             $obj->arg = $arg;
             if ($obj->flag & self::FLAG_OPENED) {
                 $obj->flag |= self::FLAG_REUSED;
-            } else {
-                if (!$obj->openSock()) {
-                    return false;
-                }
+            } elseif (!$obj->openSock()) {
+                $obj->close(true);
+                return false;
             }
             $obj->flag |= self::FLAG_BUSY;
             $obj->outBuf = null;
@@ -145,6 +202,61 @@ class Connection
      * @param resource $sock
      * @return Connection the connection object or null if not found.
      */
+    private static function poolIdentity($value)
+    {
+        // Stream context options can contain resources or callbacks. Do not
+        // accidentally collapse distinct resources into the same serialized key.
+        $serialize = function ($item) use (&$serialize) {
+            if (is_array($item)) {
+                $out = [];
+                foreach ($item as $k => $v) {
+                    $out[$k] = $serialize($v);
+                }
+                return ['array', $out];
+            }
+            if (is_object($item)) {
+                return ['object', spl_object_hash($item)];
+            }
+            if (is_resource($item)) {
+                return ['resource', (string) $item];
+            }
+            return ['scalar', $item];
+        };
+        return hash('sha256', serialize($serialize($value)));
+    }
+
+    private static function prunePool()
+    {
+        $idle = [];
+        foreach (self::$_objs as $key => $list) {
+            foreach ($list as $i => $obj) {
+                if ($obj->flag & self::FLAG_BUSY) {
+                    continue;
+                }
+                if (!is_resource($obj->sock) || feof($obj->sock) || microtime(true) - $obj->lastUsed > Client::$idleTimeout) {
+                    $obj->close(true);
+                    unset(self::$_objs[$key][$i]);
+                } else {
+                    $idle[] = [$key, $i, $obj->lastUsed];
+                }
+            }
+            if (!self::$_objs[$key]) {
+                unset(self::$_objs[$key]);
+            }
+        }
+        $limit = max(0, (int) Client::$maxIdleConnections);
+        if (count($idle) > $limit) {
+            usort($idle, function ($a, $b) { return $a[2] == $b[2] ? 0 : ($a[2] < $b[2] ? -1 : 1); });
+            foreach (array_slice($idle, 0, count($idle) - $limit) as $entry) {
+                self::$_objs[$entry[0]][$entry[1]]->close(true);
+                unset(self::$_objs[$entry[0]][$entry[1]]);
+                if (!self::$_objs[$entry[0]]) {
+                    unset(self::$_objs[$entry[0]]);
+                }
+            }
+        }
+    }
+
     public static function findBySock($sock)
     {
         $sock = strval($sock);
@@ -168,14 +280,24 @@ class Connection
     {
         $this->arg = null;
         $this->flag &= ~self::FLAG_BUSY;
-        if ($realClose === true) {
+        if ($realClose === true || !$this->sock || $this->hasDataToWrite()) {
             Client::debug('close conn \'', $this->conn, '\': ', $this->sock);
-            $this->flag &= ~self::FLAG_OPENED;
-            @fclose($this->sock);
-            $this->delSockRef();
+            if (is_resource($this->sock)) {
+                $this->delSockRef();
+                fclose($this->sock);
+            }
+            $this->flag = 0;
             $this->sock = false;
+            $this->lineBuffer = $this->proxyBuffer = $this->proxyOut = '';
+            $this->proxyState = 0;
+            $this->proxyMethod = null;
+            $this->proxyAccepted = false;
         } else {
+            $this->lastUsed = microtime(true);
             Client::debug('free conn \'', $this->conn, '\': ', $this->sock);
+            // A completed batch may not acquire another connection. Enforce
+            // the idle cache limit as soon as a socket becomes idle.
+            self::prunePool();
         }
     }
 
@@ -239,11 +361,20 @@ class Connection
      */
     public function getLine()
     {
-        $line = @stream_get_line($this->sock, 2048, "\n");
-        if ($line === '' || $line === false) {
+        $part = @fgets($this->sock, 8193);
+        if ($part === false || $part === '') {
             $line = $this->ioEmptyError() ? false : null;
         } else {
-            $line = rtrim($line, "\r");
+            $this->lineBuffer .= $part;
+            if (strlen($this->lineBuffer) > 65536) {
+                self::$_lastError = 'HTTP header line too long';
+                $line = false;
+            } elseif (substr($this->lineBuffer, -1) === "\n") {
+                $line = rtrim($this->lineBuffer, "\r\n");
+                $this->lineBuffer = '';
+            } else {
+                $line = null;
+            }
         }
         $this->ioFlagReset();
         return $line;
@@ -256,7 +387,7 @@ class Connection
      */
     public function read($size = 8192)
     {
-        $buf = @fread($this->sock, $size);
+        $buf = @fread($this->sock, max(1, min(8192, $size)));
         if ($buf === '' || $buf === false) {
             $buf = $this->ioEmptyError() ? false : null;
         }
@@ -270,121 +401,162 @@ class Connection
      */
     public function proxyRead()
     {
-        $proxyState = $this->proxyState;
-        Client::debug(self::$_proxy['scheme'], ' proxy readState: ', $proxyState);
-        if (self::$_proxy['scheme'] === 'http') {
+        $state = $this->proxyState;
+        $scheme = $this->proxy['scheme'];
+        if ($scheme === 'http') {
             while (($line = $this->getLine()) !== null) {
                 if ($line === false) {
                     return false;
                 }
                 if ($line === '') {
-                    $this->proxyState = 0;
-                    break;
-                }
-                $this->proxyState++;
-                Client::debug('read http proxy line: ', $line);
-                if (!strncmp('HTTP/', $line, 5)) {
-                    $line = trim(substr($line, strpos($line, ' ')));
-                    if (intval($line) !== 200) {
-                        self::$_lastError = 'Proxy response error: ' . $line;
+                    if (!$this->proxyAccepted) {
+                        self::$_lastError = 'Invalid HTTP proxy response';
                         return false;
                     }
+                    return $this->finishProxy();
                 }
-            }
-        } elseif (self::$_proxy['scheme'] === 'socks4') {
-            if ($proxyState === 2) {
-                $buf = $this->read(8);
-                if (substr($buf, 0, 2) === "\x00\x5A") {
-                    $this->proxyState = 0;
-                }
-            }
-        } elseif (self::$_proxy['scheme'] === 'socks5') {
-            if ($proxyState === 2) {
-                $buf = $this->read(2);
-                if ($buf === "\x05\x00") {
-                    $this->proxyState = 5;
-                } elseif ($buf === "\x05\x02") {
-                    $this->proxyState = 3;
-                }
-            } elseif ($proxyState === 4) {
-                $buf = $this->read(2);
-                if ($buf === "\x01\x00") {
-                    $this->proxyState = 5;
-                }
-            } elseif ($proxyState === 6) {
-                $buf = $this->read(10);
-                if (substr($buf, 0, 4) === "\x05\x00\x00\x01") {
-                    $this->proxyState = 0;
-                }
-            }
-        }
-        if ($proxyState === $this->proxyState) {
-            self::$_lastError = 'Proxy response error: state=' . $proxyState;
-            if (isset($buf)) {
-                $unpack = unpack('H*', $buf);
-                self::$_lastError .= ', buf=' . $unpack[1];
-            }
-            return false;
-        } else {
-            if ($this->proxyState === 0 && !strncmp($this->conn, 'ssl:', 4)) {
-                Client::debug('enable crypto via proxy tunnel');
-                if ($this->enableCrypto() !== true) {
-                    self::$_lastError = 'Enable crypto error: ' . self::lastPhpError();
-                    return false;
+                if (!$this->proxyAccepted) {
+                    if (!preg_match('/^HTTP\/1\.[01] 2[0-9]{2}(?: |$)/', $line)) {
+                        self::$_lastError = 'HTTP proxy rejected CONNECT';
+                        return false;
+                    }
+                    $this->proxyAccepted = true;
                 }
             }
             return true;
         }
+        // SOCKS replies can arrive across several packets. Accumulate exactly
+        // the required bytes, including variable-length SOCKS5 bound addresses.
+        $length = $scheme === 'socks4' ? 8 : ($state === 6 ? 4 : 2);
+        if ($scheme === 'socks5' && $state === 6 && strlen($this->proxyBuffer) >= 4) {
+            $atyp = ord($this->proxyBuffer[3]);
+            if ($atyp === 1) {
+                $length = 10;
+            } elseif ($atyp === 4) {
+                $length = 22;
+            } elseif ($atyp === 3) {
+                $length = strlen($this->proxyBuffer) < 5 ? 5 : 7 + ord($this->proxyBuffer[4]);
+            } else {
+                self::$_lastError = 'Invalid SOCKS5 address type';
+                return false;
+            }
+        }
+        if (strlen($this->proxyBuffer) < $length) {
+            $buf = $this->read($length - strlen($this->proxyBuffer));
+            if ($buf === false) {
+                return false;
+            }
+            $this->proxyBuffer .= (string) $buf;
+            if (strlen($this->proxyBuffer) < $length) {
+                return true;
+            }
+            if ($scheme === 'socks5' && $state === 6 && $length <= 5) {
+                return $this->proxyRead();
+            }
+        }
+        $buf = $this->proxyBuffer;
+        $this->proxyBuffer = '';
+        if ($scheme === 'socks4' && substr($buf, 0, 2) === "\x00\x5a") {
+            return $this->finishProxy();
+        }
+        if ($scheme === 'socks5') {
+            if ($state === 2 && $this->proxyMethod === 0 && $buf === "\x05\x00") {
+                $this->proxyState = 5;
+                return true;
+            }
+            if ($state === 2 && $this->proxyMethod === 2 && $buf === "\x05\x02" && isset($this->proxy['user'])) {
+                $this->proxyState = 3;
+                return true;
+            }
+            if ($state === 4 && $buf === "\x01\x00") {
+                $this->proxyState = 5;
+                return true;
+            }
+            if ($state === 6 && substr($buf, 0, 3) === "\x05\x00\x00") {
+                return $this->finishProxy();
+            }
+        }
+        self::$_lastError = 'SOCKS proxy rejected negotiation';
+        return false;
     }
 
     /**
      * Write data for proxy communication
      * @return mixed
      */
+    private function finishProxy()
+    {
+        $this->proxyState = 0;
+        if (strncmp($this->conn, 'ssl:', 4) === 0 && !$this->enableCrypto()) {
+            self::$_lastError = 'Enable crypto error: ' . self::lastPhpError();
+            return false;
+        }
+        return true;
+    }
+
     public function proxyWrite()
     {
-        Client::debug(self::$_proxy['scheme'], ' proxy writeState: ', $this->proxyState);
-        if (self::$_proxy['scheme'] === 'http') {
-            if ($this->proxyState === 1) {
-                $pa = parse_url($this->conn);
-                $buf = 'CONNECT ' . $pa['host'] . ':' . (isset($pa['port']) ? $pa['port'] : 80) . ' HTTP/1.1' . Client::CRLF;
-                $buf .= 'Host: ' . $pa['host'] . Client::CRLF . 'Content-Length: 0' . Client::CRLF;
-                $buf .= 'Proxy-Connection: Keep-Alive' . Client::CRLF;
-                if (isset(self::$_proxy['user'])) {
-                    $buf .= 'Proxy-Authorization: Basic ' . base64_encode(self::$_proxy['user'] . ':' . self::$_proxy['pass']) . Client::CRLF;
+        if ($this->proxyOut === '') {
+            $state = $this->proxyState;
+            $scheme = $this->proxy['scheme'];
+            $pa = parse_url($this->conn);
+            $host = trim($pa['host'], '[]');
+            $port = isset($pa['port']) ? $pa['port'] : 80;
+            $this->proxyOutNext = $state + 1;
+            if ($scheme === 'http' && $state === 1) {
+                $authority = $pa['host'] . ':' . $port;
+                $buf = 'CONNECT ' . $authority . ' HTTP/1.1' . Client::CRLF;
+                $buf .= 'Host: ' . $authority . Client::CRLF;
+                if (isset($this->proxy['user'])) {
+                    $buf .= 'Proxy-Authorization: Basic ' . base64_encode(rawurldecode($this->proxy['user']) . ':' . rawurldecode($this->proxy['pass'])) . Client::CRLF;
                 }
-                $buf .= Client::CRLF;
-                $this->proxyState++;
-                return $this->write($buf);
+                $this->proxyOut = $buf . Client::CRLF;
+            } elseif ($scheme === 'socks4' && $state === 1) {
+                // SOCKS4a carries a hostname when no IPv4 address is available.
+                if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+                    self::$_lastError = 'SOCKS4 cannot connect to IPv6';
+                    return false;
+                }
+                $ipv4 = filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4);
+                $this->proxyOut = "\x04\x01" . pack('n', $port) . ($ipv4 ? inet_pton($host) : "\x00\x00\x00\x01") . "\x00";
+                if (!$ipv4) {
+                    $this->proxyOut .= $host . "\x00";
+                }
+            } elseif ($scheme === 'socks5' && $state === 1) {
+                $this->proxyMethod = isset($this->proxy['user']) ? 2 : 0;
+                $this->proxyOut = "\x05\x01" . chr($this->proxyMethod);
+            } elseif ($scheme === 'socks5' && $state === 3) {
+                $user = rawurldecode($this->proxy['user']);
+                $pass = rawurldecode($this->proxy['pass']);
+                if (strlen($user) > 255 || strlen($pass) > 255) {
+                    self::$_lastError = 'SOCKS5 credentials too long';
+                    return false;
+                }
+                $this->proxyOut = chr(1) . chr(strlen($user)) . $user . chr(strlen($pass)) . $pass;
+            } elseif ($scheme === 'socks5' && $state === 5) {
+                $ip = @inet_pton($host);
+                if ($ip !== false) {
+                    $address = (strlen($ip) === 4 ? "\x01" : "\x04") . $ip;
+                } elseif (strlen($host) <= 255) {
+                    $address = "\x03" . chr(strlen($host)) . $host;
+                } else {
+                    self::$_lastError = 'SOCKS5 hostname too long';
+                    return false;
+                }
+                $this->proxyOut = "\x05\x01\x00" . $address . pack('n', $port);
             } else {
-                // wait other response lines
-                $this->proxyState++;
-            }
-        } elseif (self::$_proxy['scheme'] === 'socks4') {
-            if ($this->proxyState === 1) {
-                $pa = parse_url($this->conn);
-                $buf = "\x04\x01" . pack('nN', isset($pa['port']) ? $pa['port'] : 80, ip2long($pa['host'])) . "\x00";
-                $this->proxyState++;
-                return $this->write($buf);
-            }
-        } elseif (self::$_proxy['scheme'] === 'socks5') {
-            if ($this->proxyState === 1) {
-                $buf = isset(self::$_proxy['user']) ? "\x05\x01\x02" : "\x05\x01\x00";
-                $this->proxyState++;
-                return $this->write($buf);
-            } elseif ($this->proxyState === 3) {
-                $buf = chr(0x01) . chr(strlen(self::$_proxy['user'])) . self::$_proxy['user']
-                    . chr(strlen(self::$_proxy['pass'])) . self::$_proxy['pass'];
-                $this->proxyState++;
-                return $this->write($buf);
-            } elseif ($this->proxyState === 5) {
-                $pa = parse_url($this->conn);
-                $buf = "\x05\x01\x00\x01" . pack('Nn', ip2long($pa['host']), isset($pa['port']) ? $pa['port'] : 80);
-                $this->proxyState++;
-                return $this->write($buf);
+                self::$_lastError = 'Invalid proxy negotiation state';
+                return false;
             }
         }
-        return false;
+        $n = $this->write($this->proxyOut);
+        if ($n !== false) {
+            $this->proxyOut = substr($this->proxyOut, $n);
+            if ($this->proxyOut === '') {
+                $this->proxyState = $this->proxyOutNext;
+            }
+        }
+        return $n;
     }
 
     /**
@@ -422,31 +594,18 @@ class Connection
         $this->delSockRef();
         $this->flag |= self::FLAG_NEW;
         if ($repeat === true) {
-            @fclose($this->sock);
+            if (is_resource($this->sock)) {
+                fclose($this->sock);
+            }
             $this->flag |= self::FLAG_NEW2;
         }
-        // context options
-        $useProxy = self::$_proxy !== null;
-        $ctx = ['ssl' => ['verify_peer' => false, 'verify_peer_name' => false]];
-        if ($this->arg instanceof Processor) {
-            $req = $this->arg->req;
-            if ($req->disableProxy === true) {
-                $useProxy = false;
-            }
-            if (!strncmp($this->conn, 'ssl:', 4)) {
-                $ctx['ssl']['peer_name'] = $req->getUrlParam('host');
-            }
-            if (is_array($req->contextOptions)) {
-                foreach ($req->contextOptions as $key => $value) {
-                    if (isset($ctx[$key])) {
-                        $ctx[$key] = array_merge($ctx[$key], $value);
-                    } else {
-                        $ctx[$key] = $value;
-                    }
-                }
-            }
-        }
-        $conn = $useProxy ? 'tcp://' . self::$_proxy['host'] . ':' . self::$_proxy['port'] : $this->conn;
+        $useProxy = $this->proxy !== null;
+        $ctx = $this->context;
+        $this->lineBuffer = $this->proxyBuffer = $this->proxyOut = '';
+        $this->proxyState = 0;
+        $this->proxyMethod = null;
+        $this->proxyAccepted = false;
+        $conn = $useProxy ? 'tcp://' . $this->proxy['host'] . ':' . $this->proxy['port'] : $this->conn;
         $this->sock = @stream_socket_client($conn, $errno, $error, 10, STREAM_CLIENT_ASYNC_CONNECT, stream_context_create($ctx));
         if ($this->sock === false) {
             if (empty($error)) {
@@ -468,18 +627,14 @@ class Connection
 
     protected function ioEmptyError()
     {
-        if ($this->flag & self::FLAG_SELECT) {
-            if (substr($this->conn, 0, 4) === 'ssl:') {
-                $meta = stream_get_meta_data($this->sock);
-                if ($meta['eof'] !== true && $meta['unread_bytes'] === 0) {
-                    return false;
-                }
+        if (!is_resource($this->sock) || feof($this->sock)) {
+            // Never replay a request after any bytes were transmitted: POST and
+            // other non-idempotent actions may already have been processed.
+            if (($this->flag & self::FLAG_REUSED) && $this->outLen === 0 && $this->openSock(true)) {
+                return false;
             }
-            if (!($this->flag & self::FLAG_REUSED) || !$this->openSock(true)) {
-                self::$_lastError = ($this->flag & self::FLAG_NEW) ? 'Unable to connect' : 'Stream read error';
-                self::$_lastError .= ': ' . self::lastPhpError();
-                return true;
-            }
+            self::$_lastError = 'Connection closed: ' . self::lastPhpError();
+            return true;
         }
         return false;
     }
@@ -495,7 +650,7 @@ class Connection
 
     protected function addSockRef()
     {
-        if ($this->sock !== false) {
+        if (is_resource($this->sock)) {
             $sock = strval($this->sock);
             self::$_refs[$sock] = $this;
         }
@@ -503,7 +658,7 @@ class Connection
 
     protected function delSockRef()
     {
-        if ($this->sock !== false) {
+        if (is_resource($this->sock)) {
             $sock = strval($this->sock);
             unset(self::$_refs[$sock]);
         }
@@ -517,16 +672,11 @@ class Connection
 
     private function enableCrypto($enable = true)
     {
-        $method = STREAM_CRYPTO_METHOD_TLS_CLIENT;
-        if (defined('STREAM_CRYPTO_METHOD_TLSv1_0_CLIENT')) {
-            $method |= STREAM_CRYPTO_METHOD_TLSv1_0_CLIENT;
+        $method = defined('STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT') ? STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT : STREAM_CRYPTO_METHOD_TLS_CLIENT;
+        if (defined('STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT')) {
+            $method |= STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
         }
-        if (defined('STREAM_CRYPTO_METHOD_TLSv1_1_CLIENT')) {
-            $method |= STREAM_CRYPTO_METHOD_TLSv1_1_CLIENT;
-        }
-        if (defined('STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT')) {
-            $method |= STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT;
-        }
+        stream_set_timeout($this->sock, 10);
         stream_set_blocking($this->sock, true);
         $res = @stream_socket_enable_crypto($this->sock, $enable, $method);
         stream_set_blocking($this->sock, false);

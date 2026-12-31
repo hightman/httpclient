@@ -138,7 +138,13 @@ class Request
     public function getUrlParams()
     {
         if ($this->_urlParams === null) {
+            if (!is_string($this->getUrl()) || $this->getUrl() === '') {
+                return false;
+            }
             $pa = @parse_url($this->getUrl());
+            if ($pa === false || !isset($pa['host'])) {
+                return false;
+            }
             $pa['scheme'] = isset($pa['scheme']) ? strtolower($pa['scheme']) : 'http';
             if ($pa['scheme'] !== 'http' && $pa['scheme'] !== 'https') {
                 return false;
@@ -155,12 +161,20 @@ class Request
             }
             // convert host to IP address
             $port = isset($pa['port']) ? intval($pa['port']) : ($pa['scheme'] === 'https' ? 443 : 80);
+            $pa['originHost'] = strtolower(trim($pa['host'], '[]'));
+            $pa['port'] = $port;
             $pa['ip'] = $this->hasHeader('x-server-ip') ?
-                $this->getHeader('x-server-ip') : self::getIp($pa['host']);
-            $pa['conn'] = ($pa['scheme'] === 'https' ? 'ssl' : 'tcp') . '://' . $pa['ip'] . ':' . $port;
+                $this->getHeader('x-server-ip') : self::getIp($pa['originHost']);
+            $ip = trim($pa['ip'], '[]');
+            $address = strpos($ip, ':') !== false ? '[' . $ip . ']' : $ip;
+            $pa['conn'] = ($pa['scheme'] === 'https' ? 'ssl' : 'tcp') . '://' . $address . ':' . $port;
             // host header
             if (!$this->hasHeader('host')) {
-                $this->setHeader('host', strtolower($pa['host']));
+                $hostHeader = strtolower($pa['host']);
+                if ($port !== ($pa['scheme'] === 'https' ? 443 : 80)) {
+                    $hostHeader .= ':' . $port;
+                }
+                $this->setHeader('host', $hostHeader);
             } else {
                 $pa['host'] = $this->getHeader('host');
             }
@@ -206,12 +220,12 @@ class Request
     public function getBody()
     {
         $body = '';
-        if ($this->_method === 'POST' || $this->_method === 'PUT') {
+        if ($this->_body !== null || in_array($this->_method, ['POST', 'PUT', 'PATCH'], true)) {
             if ($this->_body === null) {
                 $this->_body = $this->getPostBody();
             }
             $this->setHeader('content-length', strlen($this->_body));
-            $body = $this->_body . Client::CRLF;
+            $body = $this->_body;
         }
         return $body;
     }
@@ -222,8 +236,8 @@ class Request
      */
     public function setBody($body)
     {
-        $this->_body = $body;
-        $this->setHeader('content-length', $body === null ? null : strlen($body));
+        $this->_body = $body === null ? null : (string) $body;
+        $this->setHeader('content-length', $this->_body === null ? null : strlen($this->_body));
     }
 
     /**
@@ -310,10 +324,13 @@ class Request
     // get ip address
     protected static function getIp($host)
     {
-        if (!isset(self::$_dns[$host])) {
-            self::$_dns[$host] = gethostbyname($host);
+        if (filter_var($host, FILTER_VALIDATE_IP)) {
+            return $host;
         }
-        return self::$_dns[$host];
+        if (!isset(self::$_dns[$host]) || self::$_dns[$host][1] <= time()) {
+            self::$_dns[$host] = [gethostbyname($host), time() + 60];
+        }
+        return self::$_dns[$host][0];
     }
 
     // format array field (convert N-DIM(n>=2) array => 2-DIM array)

@@ -31,7 +31,7 @@ class CookieHeaderConnection
 {
     public $proxyState = 0;
     private $lines;
-    public function __construct($header) { $this->lines = [$header]; }
+    public function __construct($header) { $this->lines = ['HTTP/1.1 200 OK', $header]; }
     public function getLine() { return array_shift($this->lines); }
     public function close($real = false) {}
 }
