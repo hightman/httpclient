@@ -48,6 +48,7 @@ class Processor
     public $finished;
 
     protected $headerOk, $timeBegin, $chunkLeft;
+    public $lastActivity;
     private $dropSensitiveHeaders = false;
     private $httpVersion = null;
     private $chunkState = 'size';
@@ -66,7 +67,7 @@ class Processor
         $this->key = $key;
         $this->res = new Response($req->getRawUrl());
         $this->finished = $this->headerOk = false;
-        $this->timeBegin = microtime(true);
+        $this->lastActivity = $this->timeBegin = microtime(true);
     }
 
     /**
@@ -87,6 +88,11 @@ class Processor
     public function getConn()
     {
         if ($this->conn === null) {
+            if (!$this->req->getUrlParams()) {
+                $this->res->error = 'Invalid HTTP URL';
+                $this->finish('INVALID URL');
+                return null;
+            }
             $this->conn = Connection::connect($this->req->getUrlParam('conn'), $this);
             if ($this->conn === false) {
                 $this->res->error = Connection::getLastError() ?: 'Connection failed';
@@ -95,6 +101,7 @@ class Processor
                 if ($this->conn !== null) {
                     try {
                         $this->conn->addWriteData($this->getRequestBuf());
+                        $this->lastActivity = microtime(true);
                     } catch (\InvalidArgumentException $e) {
                         $this->res->error = $e->getMessage();
                         $this->finish('INVALID REQUEST');
@@ -150,7 +157,7 @@ class Processor
         }
         // parser
         $this->res->timeCost = microtime(true) - $this->timeBegin;
-        $this->cli->runParser($this->res, $this->req, $this->key);
+        $hadConnection = (bool) $this->conn;
         // conn
         if ($this->conn) {
             // close conn
@@ -159,6 +166,9 @@ class Processor
             $tokens = preg_split('/\s*,\s*/', $close);
             $this->conn->close($type !== 'NORMAL' || in_array('close', $tokens, true) || ($this->httpVersion === '1.0' && !in_array('keep-alive', $tokens, true)) || $this->res->status === 101 || in_array('close', preg_split('/\s*,\s*/', $requestClose), true));
             $this->conn = null;
+        }
+        $this->cli->runParser($this->res, $this->req, $this->key);
+        if ($hadConnection) {
             // redirect
             if ($type === 'NORMAL' && !$this->res->hasError()
                 && in_array($this->res->status, [301, 302, 303, 307, 308], true)

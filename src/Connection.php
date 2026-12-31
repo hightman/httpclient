@@ -347,6 +347,7 @@ class Connection
             return $len;
         }
         $n = @fwrite($this->sock, $buf);
+        if ($n > 0) $this->touch();
         Client::debug('write data to socket: ', strlen($buf), ' = ', $n === false ? 'false' : $n);
         if ($n === 0 && $this->ioEmptyError()) {
             $n = false;
@@ -359,12 +360,20 @@ class Connection
      * Read one line (not contains \r\n at the end)
      * @return mixed line string, null when has not data, or false on error.
      */
+    private function touch()
+    {
+        if ($this->arg instanceof Processor) {
+            $this->arg->lastActivity = microtime(true);
+        }
+    }
+
     public function getLine()
     {
         $part = @fgets($this->sock, 8193);
         if ($part === false || $part === '') {
             $line = $this->ioEmptyError() ? false : null;
         } else {
+            $this->touch();
             $this->lineBuffer .= $part;
             if (strlen($this->lineBuffer) > 65536) {
                 self::$_lastError = 'HTTP header line too long';
@@ -388,6 +397,7 @@ class Connection
     public function read($size = 8192)
     {
         $buf = @fread($this->sock, max(1, min(8192, $size)));
+        if (is_string($buf) && $buf !== '') $this->touch();
         if ($buf === '' || $buf === false) {
             $buf = $this->ioEmptyError() ? false : null;
         }

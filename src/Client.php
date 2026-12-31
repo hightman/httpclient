@@ -87,7 +87,7 @@ class Client
      */
     public function setTimeout($sec)
     {
-        $this->_timeout = floatval($sec);
+        $this->_timeout = $sec === null ? null : max(0.0, (float) $sec);
     }
 
     /**
@@ -307,71 +307,112 @@ class Client
         if (count($recs) === 0) {
             return false;
         }
-        // loop to process
-        while (true) {
-            // build select fds
-            $rfds = $wfds = $xrec = [];
-            $xfds = null;
-            foreach ($recs as $rec) {
-                /* @var $rec Processor */
-                self::$_processKey = $rec->key;
-                if ($rec->finished || !($conn = $rec->getConn())) {
-                    continue;
-                }
-                if ($this->_timeout !== null) {
-                    $xrec[] = $rec;
-                }
-                $rfds[] = $conn->getSock();
-                if ($conn->hasDataToWrite()) {
-                    $wfds[] = $conn->getSock();
-                }
-            }
-            self::$_processKey = null;
-            if (count($rfds) === 0 && count($wfds) === 0) {
-                // all tasks finished
-                break;
-            }
-            // select sockets
-            self::debug('stream_select(rfds[', count($rfds), '], wfds[', count($wfds), ']) ...');
-            if ($this->_timeout === null) {
-                $num = stream_select($rfds, $wfds, $xfds, null);
-            } else {
-                $sec = intval($this->_timeout);
-                $usec = intval(($this->_timeout - $sec) * 1000000);
-                $num = stream_select($rfds, $wfds, $xfds, $sec, $usec);
-            }
-            self::debug('select result: ', $num === false ? 'false' : $num);
-            if ($num === false) {
-                trigger_error('stream_select() error', E_USER_WARNING);
-                break;
-            } elseif ($num > 0) {
-                // rfds
-                foreach ($rfds as $sock) {
-                    if (!($conn = Connection::findBySock($sock))) {
-                        continue;
-                    }
-                    $rec = $conn->getExArg();
+        try {
+            // loop to process
+            while (true) {
+                // Build the select sets and find the earliest active request deadline.
+                $rfds = $wfds = $xrec = [];
+                $remaining = null;
+                $xfds = null;
+                foreach ($recs as $rec) {
                     /* @var $rec Processor */
                     self::$_processKey = $rec->key;
-                    $rec->recv();
-                }
-                // wfds
-                foreach ($wfds as $sock) {
-                    if (!($conn = Connection::findBySock($sock))) {
+                    if ($rec->finished || !($conn = $rec->getConn())) {
                         continue;
                     }
-                    $rec = $conn->getExArg();
-                    /* @var $rec Processor */
-                    self::$_processKey = $rec->key;
-                    $rec->send();
+                    if ($this->_timeout !== null) {
+                        $left = $this->_timeout - (microtime(true) - $rec->lastActivity);
+                        if ($left <= 0) {
+                            $rec->finish('TIMEOUT');
+                            continue;
+                        }
+                        $remaining = $remaining === null ? $left : min($remaining, $left);
+                        $xrec[] = $rec;
+                    }
+                    $rfds[] = $conn->getSock();
+                    if ($conn->hasDataToWrite()) {
+                        $wfds[] = $conn->getSock();
+                    }
                 }
-            } else {
-                // force to close request
-                foreach ($xrec as $rec) {
-                    self::$_processKey = $rec->key;
-                    $rec->finish('TIMEOUT');
+                self::$_processKey = null;
+                if (count($rfds) === 0 && count($wfds) === 0) {
+                    // A timeout may have freed a connection for a queued request.
+                    $pending = false;
+                    foreach ($recs as $rec) {
+                        $pending = $pending || !$rec->finished;
+                    }
+                    if ($pending) {
+                        foreach ($recs as $rec) {
+                            if (!$rec->finished && $rec->conn === null) {
+                                $conn = $rec->getConn();
+                                if ($conn) {
+                                    continue 2;
+                                }
+                            }
+                        }
+                        foreach ($recs as $rec) {
+                            if (!$rec->finished) {
+                                $rec->finish('NO AVAILABLE CONNECTION');
+                            }
+                        }
+                    }
+                    break;
+                }
+                // select sockets
+                self::debug('stream_select(rfds[', count($rfds), '], wfds[', count($wfds), ']) ...');
+                if ($this->_timeout === null) {
+                    $num = @stream_select($rfds, $wfds, $xfds, null);
+                } else {
+                    $wait = max(0, $remaining);
+                    $sec = (int) $wait;
+                    $usec = (int) (($wait - $sec) * 1000000);
+                    $num = @stream_select($rfds, $wfds, $xfds, $sec, $usec);
+                }
+                self::debug('select result: ', $num === false ? 'false' : $num);
+                if ($num === false) {
+                    foreach ($recs as $rec) {
+                        if (!$rec->finished) {
+                            $rec->finish('SELECT ERROR');
+                        }
+                    }
+                    break;
+                } elseif ($num > 0) {
+                    // rfds
+                    foreach ($rfds as $sock) {
+                        if (!($conn = Connection::findBySock($sock)) || !$conn->getExArg()) {
+                            continue;
+                        }
+                        $rec = $conn->getExArg();
+                        /* @var $rec Processor */
+                        self::$_processKey = $rec->key;
+                        $rec->recv();
+                    }
+                    // wfds
+                    foreach ($wfds as $sock) {
+                        if (!($conn = Connection::findBySock($sock)) || !$conn->getExArg()) {
+                            continue;
+                        }
+                        $rec = $conn->getExArg();
+                        /* @var $rec Processor */
+                        self::$_processKey = $rec->key;
+                        $rec->send();
+                    }
+                } else {
+                    // force to close request
+                    foreach ($xrec as $rec) {
+                        self::$_processKey = $rec->key;
+                        if (!$rec->finished && microtime(true) - $rec->lastActivity >= $this->_timeout) {
+                            $rec->finish('TIMEOUT');
+                        }
+                    }
                 }
             }
+        } catch (\Exception $e) {
+            $this->abortRequests($recs);
+            throw $e;
+        } catch (\Throwable $e) {
+            $this->abortRequests($recs);
+            throw $e;
         }
         // return value
         if (!is_array($req)) {
@@ -383,6 +424,17 @@ class Client
             }
         }
         return $ret;
+    }
+
+    private function abortRequests($requests)
+    {
+        foreach ($requests as $request) {
+            if ($request->conn) {
+                $request->conn->close(true);
+                $request->conn = null;
+            }
+        }
+        self::$_processKey = null;
     }
 
     /**
