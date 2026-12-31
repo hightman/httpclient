@@ -139,7 +139,7 @@ class Processor
         // conn
         if ($this->conn) {
             // close conn
-            $close = $this->res->getHeader('connection');
+            $close = (string) $this->res->getHeader('connection');
             $this->conn->close($type !== 'NORMAL' || !strcasecmp($close, 'close'));
             $this->conn = null;
             // redirect
@@ -209,7 +209,7 @@ class Processor
                     $cookie = $this->parseCookieLine($line);
                     if ($cookie !== false) {
                         $this->res->setRawCookie($cookie['name'], $cookie['value']);
-                        $this->cli->setRawCookie($cookie['name'], $cookie['value'], $cookie['expires'], $cookie['domain'], $cookie['path']);
+                        $this->cli->setRawCookie($cookie['name'], $cookie['value'], $cookie['expires'], $cookie['domain'], $cookie['path'], $cookie['secure'], $cookie['hostOnly']);
                     }
                 } else {
                     list($k, $v) = explode(':', $line, 2);
@@ -311,44 +311,56 @@ class Processor
 
     private function parseCookieLine($line)
     {
-        $now = time();
-        $cookie = ['name' => '', 'value' => '', 'expires' => null, 'path' => '/'];
-        $cookie['domain'] = $this->req->getHeader('host');
-        $parts = explode(';', substr($line, 12));
+        $host = strtolower(trim(parse_url($this->req->getUrl(), PHP_URL_HOST), '[]'));
+        $path = $this->req->getUrlParam('path');
+        $slash = strrpos($path, '/');
+        $defaultPath = $slash > 0 ? substr($path, 0, $slash) : '/';
+        $parts = explode(';', trim(substr($line, strpos($line, ':') + 1)));
+        $pair = explode('=', array_shift($parts), 2);
+        if (count($pair) !== 2 || trim($pair[0]) === '' || preg_match('/[\x00-\x20\x7f]/', trim($pair[0]))) {
+            return false;
+        }
+        $cookie = ['name' => trim($pair[0]), 'value' => trim($pair[1]), 'expires' => null, 'path' => $defaultPath, 'domain' => $host, 'secure' => false, 'hostOnly' => true];
+        $maxAge = null;
+        $pathSpecified = false;
         foreach ($parts as $part) {
-            if (($pos = strpos($part, '=')) === false) {
-                continue;
-            }
-            $k = trim(substr($part, 0, $pos));
-            $v = trim(substr($part, $pos + 1));
-            if ($cookie['name'] === '') {
-                $cookie['name'] = $k;
-                $cookie['value'] = $v;
-            } else {
-                $k = strtolower($k);
-                if ($k === 'expires') {
-                    $cookie[$k] = strtotime($v);
-                    if ($cookie[$k] < $now) {
-                        $cookie['value'] = '';
-                    }
-                } else {
-                    if ($k === 'domain') {
-                        $pos = strpos($cookie['domain'], $v);
-                        if ($pos === 0 || substr($cookie['domain'], $pos, 1) === '.' || substr($cookie['domain'], $pos + 1, 1) === '.') {
-                            $cookie[$k] = $v;
-                        }
-                    } else {
-                        if (isset($cookie[$k])) {
-                            $cookie[$k] = $v;
-                        }
-                    }
+            $attribute = explode('=', trim($part), 2);
+            $key = strtolower(trim($attribute[0]));
+            $value = isset($attribute[1]) ? trim($attribute[1]) : '';
+            if ($key === 'domain') {
+                $domain = strtolower(ltrim($value, '.'));
+                if ($domain === '' || ($host !== $domain && (filter_var($host, FILTER_VALIDATE_IP) || substr($host, -strlen('.' . $domain)) !== '.' . $domain)) || (strpos($domain, '.') === false && $host !== $domain)) {
+                    return false;
                 }
+                $cookie['domain'] = $domain;
+                $cookie['hostOnly'] = false;
+            } elseif ($key === 'path' && substr($value, 0, 1) === '/') {
+                $cookie['path'] = $value;
+                $pathSpecified = true;
+            } elseif ($key === 'expires') {
+                $timestamp = strtotime($value);
+                if ($timestamp !== false) {
+                    $cookie['expires'] = $timestamp;
+                }
+            } elseif ($key === 'max-age' && preg_match('/^-?[0-9]+$/D', $value)) {
+                $maxAge = (int) $value;
+            } elseif ($key === 'secure') {
+                $cookie['secure'] = true;
             }
         }
-        if ($cookie['name'] !== '') {
-            return $cookie;
+        if ($maxAge !== null) {
+            $cookie['expires'] = $maxAge <= 0 ? time() : time() + min($maxAge, PHP_INT_MAX - time());
         }
-        return false;
+        if (stripos($cookie['name'], '__Secure-') === 0 && !$cookie['secure']) {
+            return false;
+        }
+        if (stripos($cookie['name'], '__Host-') === 0 && (!$cookie['secure'] || !$cookie['hostOnly'] || !$pathSpecified || $cookie['path'] !== '/')) {
+            return false;
+        }
+        if ($cookie['secure'] && $this->req->getUrlParam('scheme') !== 'https') {
+            return false;
+        }
+        return $cookie;
     }
 
     private function getRequestBuf()

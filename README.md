@@ -238,3 +238,17 @@ Contact me
 -----------
 
 If you have any questions, please report on github [issues](https://github.com/hightman/httpclient/issues)
+
+### Cookie storage and scope
+
+Cookies received in `Set-Cookie` are scoped to the URL host by default. `Domain`,
+`Path`, `Secure`, `Max-Age` and `Expires` are honored; a cookie with an invalid
+foreign domain is rejected. Explicitly configured global cookies remain possible
+through `setCookie()`; use distinct client instances for distinct trust boundaries.
+No Public Suffix List is bundled, so do not share one jar across untrusted sites.
+
+`setCookiePath()` saves expiring cookies in an owner-only JSON file. Legacy
+serialized files can be read on PHP 7+ without allowing object instantiation;
+legacy records without scope metadata are treated conservatively (host-only and
+HTTPS-only). To roll back to an older library version, keep a copy of the old
+cookie file or delete the new jar and log in again.
