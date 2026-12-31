@@ -171,8 +171,10 @@ class Connection
         if ($realClose === true) {
             Client::debug('close conn \'', $this->conn, '\': ', $this->sock);
             $this->flag &= ~self::FLAG_OPENED;
-            @fclose($this->sock);
-            $this->delSockRef();
+            if (is_resource($this->sock)) {
+                $this->delSockRef();
+                fclose($this->sock);
+            }
             $this->sock = false;
         } else {
             Client::debug('free conn \'', $this->conn, '\': ', $this->sock);

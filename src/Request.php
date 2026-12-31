@@ -211,7 +211,7 @@ class Request
                 $this->_body = $this->getPostBody();
             }
             $this->setHeader('content-length', strlen($this->_body));
-            $body = $this->_body . Client::CRLF;
+            $body = $this->_body;
         }
         return $body;
     }
