@@ -137,6 +137,19 @@ class Processor
     public function finish($type = 'NORMAL')
     {
         $this->finished = true;
+        $this->res->effectiveUrl = $this->req->getUrl();
+        if ($type !== 'NORMAL') {
+            $this->res->errorCode = str_replace(' ', '_', $type);
+            if ($type === 'INVALID URL' || $type === 'INVALID REQUEST') {
+                $this->res->errorPhase = 'request';
+            } elseif (!$this->conn) {
+                $this->res->errorPhase = $this->conn === false ? 'connect' : 'queue';
+            } elseif ($this->conn->proxyState !== 0) {
+                $this->res->errorPhase = 'proxy';
+            } else {
+                $this->res->errorPhase = $this->headerOk ? 'body' : 'headers';
+            }
+        }
         if ($type === 'BROKEN') {
             $this->res->error = $this->res->error ?: (Connection::getLastError() ?: 'Connection failed');
         } else {
@@ -164,7 +177,12 @@ class Processor
             $close = strtolower(implode(',', (array) $this->res->getHeader('connection')));
             $requestClose = strtolower(implode(',', (array) ($this->req->getHeader('connection') ?: $this->cli->getHeader('connection'))));
             $tokens = preg_split('/\s*,\s*/', $close);
-            $this->conn->close($type !== 'NORMAL' || in_array('close', $tokens, true) || ($this->httpVersion === '1.0' && !in_array('keep-alive', $tokens, true)) || $this->res->status === 101 || in_array('close', preg_split('/\s*,\s*/', $requestClose), true));
+            $this->conn->close(
+                $type !== 'NORMAL' || $this->res->status === 101
+                || in_array('close', $tokens, true)
+                || in_array('close', preg_split('/\s*,\s*/', $requestClose), true)
+                || ($this->httpVersion === '1.0' && !in_array('keep-alive', $tokens, true))
+            );
             $this->conn = null;
         }
         $this->cli->runParser($this->res, $this->req, $this->key);
@@ -176,11 +194,14 @@ class Processor
                 && ($location = $this->res->getHeader('location')) !== null
             ) {
                 Client::debug('follow HTTP redirect');
-                $req = $this->req;
+                // A follow-up request must not rewrite the caller's original method, URL or body.
+                $req = $this->req = clone $this->req;
                 $prevUrl = $req->getUrl();
                 $location = self::resolveRedirect($prevUrl, $location);
                 if ($location === false) {
                     $this->res->error = 'Invalid redirect URL';
+                    $this->res->errorCode = 'INVALID_REDIRECT';
+                    $this->res->errorPhase = 'redirect';
                     $this->req = $this->cli = null;
                     return;
                 }

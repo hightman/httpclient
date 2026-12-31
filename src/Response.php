@@ -46,6 +46,27 @@ class Response
      * @var integer number of redirects
      */
     public $numRedirected = 0;
+    public $effectiveUrl;
+    public $errorCode;
+    public $errorPhase;
+
+    public function getEffectiveUrl()
+    {
+        return $this->effectiveUrl === null ? $this->url : $this->effectiveUrl;
+    }
+
+    /** A transport failure is distinct from a valid HTTP error response. */
+    public function getErrorInfo()
+    {
+        if (!$this->hasError()) {
+            return null;
+        }
+        return [
+            'code' => $this->errorCode ?: 'CALLBACK',
+            'phase' => $this->errorPhase ?: 'callback',
+            'message' => $this->error,
+        ];
+    }
 
     /**
      * Constructor
@@ -84,6 +105,7 @@ class Response
         $this->statusText = 'Bad Request';
         $this->body = '';
         $this->error = null;
+        $this->effectiveUrl = $this->errorCode = $this->errorPhase = null;
         $this->timeCost = 0;
         $this->clearHeader();
         $this->clearCookie();

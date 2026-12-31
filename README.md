@@ -197,6 +197,11 @@ The client follows up to five redirects by default. Set a different limit
 with `$request->setMaxRedirect(3)` or disable redirects with
 `$request->setMaxRedirect(0)`.
 
+Each redirect uses a clone, so the original request keeps its URL, method
+and body. Later callbacks see the follow-up request. The response keeps the
+original `url`. Use `getEffectiveUrl()` for the last URL and `getErrorInfo()`
+for an error's code, phase and message (or `null` on success).
+
 A 301 or 302 changes POST to GET. A 303 switches to GET except for HEAD.
 A 307 or 308 preserves the method and body. After a change of origin, the
 client suppresses Authorization, Proxy-Authorization, Cookie, and Referer

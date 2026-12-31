@@ -214,6 +214,8 @@ final class ClientTest extends TestCase
         $client = new Client();
         $client->setTimeout(null);
         $response = $client->exec(new Request(''));
+        self::assertSame('INVALID_URL', $response->getErrorInfo()['code']);
+        self::assertSame('request', $response->getErrorInfo()['phase']);
         self::assertTrue($response->hasError());
         self::assertSame('Invalid HTTP URL', $response->error);
         $responses = $client->exec(['one' => new Request('ftp://127.0.0.1/'), 'ignored' => 1, 'two' => new Request('')]);

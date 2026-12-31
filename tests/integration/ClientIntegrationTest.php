@@ -153,4 +153,20 @@ final class ClientIntegrationTest extends TestCase
         self::assertFalse($response->hasError(), (string) $response->error);
         self::assertSame(200, $response->status);
     }
+
+    public function testRedirectLeavesOriginalPostReusable(): void
+    {
+        $client = $this->client();
+        $request = new Request($this->url . '/redirect', 'POST');
+        $request->setBody('original');
+        $response = $client->exec($request);
+        self::assertSame('GET', $response->getJson()['method']);
+        self::assertSame($this->url . '/destination', $response->getEffectiveUrl());
+        self::assertSame($this->url . '/redirect', $response->url);
+        self::assertNull($response->getErrorInfo());
+        self::assertSame($this->url . '/redirect', $request->getUrl());
+        self::assertSame('POST', $request->getMethod());
+        self::assertSame('original', $request->getBody());
+        self::assertSame(1, $client->exec($request)->numRedirected);
+    }
 }
