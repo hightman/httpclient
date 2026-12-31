@@ -8,6 +8,8 @@ use hightman\http\Request;
 use hightman\http\Response;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/../SocketReads.php';
+
 /** Scripted transport for deterministic HTTP parsing tests. */
 final class ScriptedConnection
 {
@@ -58,6 +60,8 @@ final class ScriptedConnection
 
 final class ProcessorTest extends TestCase
 {
+    use SocketReads;
+
     private function fixture(array $lines = [], array $chunks = [], $method = 'GET', $url = 'http://127.0.0.1/', $client = null): array
     {
         $client = $client ?: new Client();
@@ -375,7 +379,11 @@ final class ProcessorTest extends TestCase
             self::assertIsResource($peer);
             stream_set_blocking($peer, false);
             $processor->send();
-            $wire = fread($peer, 8192);
+            $wire = $this->readFrame($peer);
+            $received = strlen(explode("\r\n\r\n", $wire, 2)[1]);
+            if ($received < 3) {
+                $wire .= $this->readFrame($peer, 3 - $received);
+            }
             self::assertStringStartsWith("PATCH /path?q=1 HTTP/1.1\r\n", $wire);
             self::assertStringContainsString("X-Test: request-value\r\n", $wire);
             self::assertStringNotContainsString('default-value', $wire);

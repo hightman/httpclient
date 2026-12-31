@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="tests/bootstrap.php" colors="true" cacheResult="false"
+         failOnRisky="true" failOnWarning="true">
+    <testsuites>
+        <testsuite name="httpclient unit tests">
+            <directory suffix="Test.php">tests/src</directory>
+        </testsuite>
+        <testsuite name="httpclient local integration tests">
+            <directory suffix="Test.php">tests/integration</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

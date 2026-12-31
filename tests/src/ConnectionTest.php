@@ -8,6 +8,8 @@ use hightman\http\Processor;
 use hightman\http\Request;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/../SocketReads.php';
+
 /** Inject a local stream pair without opening an external connection. */
 final class StreamConnection extends Connection
 {
@@ -24,6 +26,8 @@ final class StreamConnection extends Connection
 
 final class ConnectionTest extends TestCase
 {
+    use SocketReads;
+
     private $connections = [];
     private $streams = [];
     private $settings = [];
@@ -100,11 +104,11 @@ final class ConnectionTest extends TestCase
         $connection->addWriteData("\r\nc");
         self::assertTrue($connection->hasDataToWrite());
         self::assertSame(6, $connection->write());
-        self::assertSame("a\x00b\r\nc", fread($peer, 6));
+        self::assertSame("a\x00b\r\nc", $this->readFrame($peer, 6));
         self::assertFalse($connection->hasDataToWrite());
         self::assertSame(0, $connection->write());
         self::assertSame(3, $connection->write('raw'));
-        self::assertSame('raw', fread($peer, 3));
+        self::assertSame('raw', $this->readFrame($peer, 3));
     }
 
     public function testNonblockingReadPreservesBinaryAndEof(): void
@@ -206,9 +210,9 @@ final class ConnectionTest extends TestCase
         $peer = $this->accept($server);
         self::assertTrue($connection->hasDataToWrite());
         self::assertSame(3, $connection->proxyWrite());
-        self::assertSame("\x05\x01\x02", fread($peer, 3));
+        self::assertSame("\x05\x01\x02", $this->readFrame($peer, 3));
         fwrite($peer, "\x05\x00");
-        self::assertFalse($connection->proxyRead());
+        self::assertFalse($this->readProxyReply($connection));
         self::assertStringContainsString('rejected', Connection::getLastError());
     }
 
@@ -247,12 +251,12 @@ final class ConnectionTest extends TestCase
         $this->connections[] = $connection;
         $peer = $this->accept($server);
         $connection->proxyWrite();
-        self::assertSame("\x05\x01\x02", fread($peer, 3));
+        self::assertSame("\x05\x01\x02", $this->readFrame($peer, 3));
         fwrite($peer, "\x05\x02");
-        self::assertTrue($connection->proxyRead());
+        self::assertTrue($this->readProxyReply($connection));
         $expected = "\x01" . chr(6) . 'user@x' . chr(5) . 'a%40b';
         self::assertSame(strlen($expected), $connection->proxyWrite());
-        self::assertSame($expected, fread($peer, strlen($expected)));
+        self::assertSame($expected, $this->readFrame($peer, strlen($expected)));
     }
 
     public function testHttpConnectFormatsTargetAndBasicProxyAuthorization(): void
@@ -264,7 +268,7 @@ final class ConnectionTest extends TestCase
         $this->connections[] = $connection;
         $peer = $this->accept($server);
         self::assertGreaterThan(0, $connection->proxyWrite());
-        $raw = fread($peer, 4096);
+        $raw = $this->readFrame($peer);
         self::assertStringStartsWith("CONNECT 192.0.2.10:8080 HTTP/1.1\r\n", $raw);
         self::assertStringContainsString("Proxy-Authorization: Basic " . base64_encode('user:p@ss') . "\r\n", $raw);
         self::assertStringEndsWith("\r\n\r\n", $raw);

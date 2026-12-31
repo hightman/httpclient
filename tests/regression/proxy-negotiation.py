@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for server in (http_server,https,proxy,special_proxy,downgrade_proxy):
         threading.Thread(target=server.serve_forever,daemon=True).start()
     php=sys.argv[1] if len(sys.argv)>1 else 'php'
-    result = subprocess.call([php,'-n',str(Path(__file__).with_suffix('.php')),str(http_server.server_port),str(https.server_port),str(proxy.server_address[1]),str(cert),tmp,str(special_proxy.server_address[1]),str(downgrade_proxy.server_address[1])])
+    result = subprocess.call([php,str(Path(__file__).with_suffix('.php')),str(http_server.server_port),str(https.server_port),str(proxy.server_address[1]),str(cert),tmp,str(special_proxy.server_address[1]),str(downgrade_proxy.server_address[1])])
     if result == 0:
         assert downgrade_proxy.last_methods == b'\x02', 'The downgrade test must offer only username/password authentication'
         assert downgrade_proxy.connect_attempts == 0, 'Client sent a CONNECT request after the proxy selected an unoffered method'
