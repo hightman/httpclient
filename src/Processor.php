@@ -139,7 +139,7 @@ class Processor
         // conn
         if ($this->conn) {
             // close conn
-            $close = $this->res->getHeader('connection');
+            $close = (string) $this->res->getHeader('connection');
             $this->conn->close($type !== 'NORMAL' || !strcasecmp($close, 'close'));
             $this->conn = null;
             // redirect
