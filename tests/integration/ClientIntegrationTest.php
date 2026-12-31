@@ -23,7 +23,9 @@ final class ClientIntegrationTest extends TestCase
         Client::$maxIdleConnections = 0;
         Connection::useProxy(null);
         $this->server = proc_open(
-            [PHP_BINARY, '-n', __DIR__ . '/../fixtures/http-echo-server.php'],
+            // Keep the configured php.ini: on PHP 7.4 JSON can be a shared
+            // extension and disabling configuration prevents the fixture from encoding replies.
+            [PHP_BINARY, __DIR__ . '/../fixtures/http-echo-server.php'],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $this->pipes
         );
@@ -64,8 +66,8 @@ final class ClientIntegrationTest extends TestCase
         $client = $this->client();
         $client->setHeader('x-client', 'default');
         $response = $client->get($this->url . '/get', ['q' => 'a b']);
+        self::assertFalse($response->hasError(), (string) $response->error);
         self::assertSame(200, $response->status);
-        self::assertFalse($response->hasError());
         self::assertSame('GET', $response->getJson()['method']);
         self::assertSame('/get?q=a+b', $response->getJson()['target']);
         self::assertSame('default', $response->getJson()['headers']['x-client']);
@@ -111,6 +113,9 @@ final class ClientIntegrationTest extends TestCase
             'last' => new Request($this->url . '/last', 'DELETE'),
         ]);
         self::assertSame(['first', 5, 'last'], array_keys($responses));
+        foreach ($responses as $response) {
+            self::assertFalse($response->hasError(), (string) $response->error);
+        }
         self::assertSame(['first', 5, 'last'], $keys);
         self::assertSame('GET', $responses['first']->getJson()['method']);
         self::assertSame('PATCH', $responses[5]->getJson()['method']);
@@ -122,6 +127,7 @@ final class ClientIntegrationTest extends TestCase
     {
         $client = $this->client();
         $initial = $client->get($this->url . '/set-cookie');
+        self::assertFalse($initial->hasError(), (string) $initial->error);
         self::assertSame('one', $initial->getCookie('fixture'));
         $response = $client->get($this->url . '/redirect');
         self::assertSame(200, $response->status);
@@ -143,6 +149,8 @@ final class ClientIntegrationTest extends TestCase
             self::assertSame('callback failure', $exception->getMessage());
         }
         $client->setParser(null);
-        self::assertSame(200, $client->get($this->url . '/next')->status);
+        $response = $client->get($this->url . '/next');
+        self::assertFalse($response->hasError(), (string) $response->error);
+        self::assertSame(200, $response->status);
     }
 }
