@@ -33,6 +33,7 @@ class Client
     public static $maxIdleConnections = 128;
 
     private $_cookiePath, $_parser, $_timeout;
+    private $_maxConcurrency;
     private static $_debugOpen = false;
     private static $_processKey;
 
@@ -82,12 +83,18 @@ class Client
     }
 
     /**
-     * Set the max network read timeout
+     * Set the inactivity timeout for each active request (null disables it)
      * @param float $sec seconds, decimal support
      */
     public function setTimeout($sec)
     {
         $this->_timeout = $sec === null ? null : max(0.0, (float) $sec);
+    }
+
+    /** Limit active requests across pools in a single exec() call. */
+    public function setMaxConcurrency($limit)
+    {
+        $this->_maxConcurrency = $limit === null ? null : max(1, (int) $limit);
     }
 
     /**
@@ -311,59 +318,69 @@ class Client
             // loop to process
             while (true) {
                 // Build the select sets and find the earliest active request deadline.
-                $rfds = $wfds = $xrec = [];
-                $remaining = null;
-                $xfds = null;
+                $rfds = $wfds = [];
+                $nextDeadline = $xfds = null;
+                $active = 0;
+                $progress = false;
+                if ($this->_maxConcurrency !== null) {
+                    foreach ($recs as $rec) {
+                        if ($rec->conn) {
+                            ++$active;
+                        }
+                    }
+                }
                 foreach ($recs as $rec) {
-                    /* @var $rec Processor */
-                    self::$_processKey = $rec->key;
-                    if ($rec->finished || !($conn = $rec->getConn())) {
+                    if ($rec->finished) {
                         continue;
                     }
-                    if ($this->_timeout !== null) {
-                        $left = $this->_timeout - (microtime(true) - $rec->lastActivity);
-                        if ($left <= 0) {
-                            $rec->finish('TIMEOUT');
+                    self::$_processKey = $rec->key;
+                    $deadline = $rec->nextDeadline($this->_timeout);
+                    if (!$rec->conn && ($deadline === null || microtime(true) < $deadline)
+                        && ($this->_maxConcurrency === null || $active < $this->_maxConcurrency)) {
+                        if ($rec->getConn()) {
+                            ++$active;
+                            $deadline = $rec->nextDeadline($this->_timeout);
+                        } elseif ($rec->finished) {
+                            $progress = true;
                             continue;
                         }
-                        $remaining = $remaining === null ? $left : min($remaining, $left);
-                        $xrec[] = $rec;
                     }
-                    $rfds[] = $conn->getSock();
-                    if ($conn->hasDataToWrite()) {
-                        $wfds[] = $conn->getSock();
+                    if ($deadline !== null) {
+                        if (microtime(true) >= $deadline) {
+                            if ($rec->conn) {
+                                --$active;
+                            }
+                            $rec->finish('TIMEOUT');
+                            $progress = true;
+                            continue;
+                        }
+                        $nextDeadline = $nextDeadline === null ? $deadline : min($nextDeadline, $deadline);
+                    }
+                    if ($rec->conn) {
+                        $rfds[] = $rec->conn->getSock();
+                        if ($rec->conn->hasDataToWrite()) {
+                            $wfds[] = $rec->conn->getSock();
+                        }
                     }
                 }
                 self::$_processKey = null;
-                if (count($rfds) === 0 && count($wfds) === 0) {
-                    // A timeout may have freed a connection for a queued request.
-                    $pending = false;
-                    foreach ($recs as $rec) {
-                        $pending = $pending || !$rec->finished;
+                if (!$rfds) {
+                    if ($progress) {
+                        continue; // A timeout may have freed a slot for an earlier request.
                     }
-                    if ($pending) {
-                        foreach ($recs as $rec) {
-                            if (!$rec->finished && $rec->conn === null) {
-                                $conn = $rec->getConn();
-                                if ($conn) {
-                                    continue 2;
-                                }
-                            }
-                        }
-                        foreach ($recs as $rec) {
-                            if (!$rec->finished) {
-                                $rec->finish('NO AVAILABLE CONNECTION');
-                            }
+                    foreach ($recs as $rec) {
+                        if (!$rec->finished) {
+                            $rec->finish('NO AVAILABLE CONNECTION');
                         }
                     }
                     break;
                 }
                 // select sockets
                 self::debug('stream_select(rfds[', count($rfds), '], wfds[', count($wfds), ']) ...');
-                if ($this->_timeout === null) {
+                if ($nextDeadline === null) {
                     $num = @stream_select($rfds, $wfds, $xfds, null);
                 } else {
-                    $wait = max(0, $remaining);
+                    $wait = max(0, $nextDeadline - microtime(true));
                     $sec = (int) $wait;
                     $usec = (int) (($wait - $sec) * 1000000);
                     $num = @stream_select($rfds, $wfds, $xfds, $sec, $usec);
@@ -396,14 +413,6 @@ class Client
                         /* @var $rec Processor */
                         self::$_processKey = $rec->key;
                         $rec->send();
-                    }
-                } else {
-                    // force to close request
-                    foreach ($xrec as $rec) {
-                        self::$_processKey = $rec->key;
-                        if (!$rec->finished && microtime(true) - $rec->lastActivity >= $this->_timeout) {
-                            $rec->finish('TIMEOUT');
-                        }
                     }
                 }
             }

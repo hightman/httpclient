@@ -33,6 +33,9 @@ class Connection
     private $proxyOut = '';
     private $proxyOutNext = 0;
     private $proxyMethod = null;
+    // Even proxy states wait for reads before sending any HTTP data.
+    const PROXY_TLS = 8;
+    private $tlsDeadline;
     private $proxyAccepted = false;
     private $proxy;
     private $context;
@@ -421,6 +424,9 @@ class Connection
      */
     public function proxyRead()
     {
+        if ($this->proxyState === self::PROXY_TLS) {
+            return $this->continueTls();
+        }
         $state = $this->proxyState;
         $scheme = $this->proxy['scheme'];
         if ($scheme === 'http') {
@@ -500,20 +506,26 @@ class Connection
         return false;
     }
 
+    private function finishProxy()
+    {
+        $this->proxyState = 0;
+        if (strncmp($this->conn, 'ssl:', 4) !== 0) {
+            return true;
+        }
+        $this->proxyState = self::PROXY_TLS;
+        $this->tlsDeadline = microtime(true) + 10;
+        return $this->continueTls();
+    }
+
+    public function getHandshakeDeadline()
+    {
+        return $this->proxyState === self::PROXY_TLS ? $this->tlsDeadline : null;
+    }
+
     /**
      * Write data for proxy communication
      * @return mixed
      */
-    private function finishProxy()
-    {
-        $this->proxyState = 0;
-        if (strncmp($this->conn, 'ssl:', 4) === 0 && !$this->enableCrypto()) {
-            self::$_lastError = 'Enable crypto error: ' . self::lastPhpError();
-            return false;
-        }
-        return true;
-    }
-
     public function proxyWrite()
     {
         if ($this->proxyOut === '') {
@@ -690,17 +702,23 @@ class Connection
         $this->sock = false;
     }
 
-    private function enableCrypto($enable = true)
+    private function continueTls()
     {
         $method = defined('STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT') ? STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT : STREAM_CRYPTO_METHOD_TLS_CLIENT;
         if (defined('STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT')) {
             $method |= STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
         }
-        stream_set_timeout($this->sock, 10);
-        stream_set_blocking($this->sock, true);
-        $res = @stream_socket_enable_crypto($this->sock, $enable, $method);
-        stream_set_blocking($this->sock, false);
-        return $res === true;
+        $result = @stream_socket_enable_crypto($this->sock, true, $method);
+        if ($result === 0) {
+            return true; // Resume on the next handshake record.
+        }
+        if ($result !== true) {
+            self::$_lastError = 'Enable crypto error: ' . self::lastPhpError();
+            return false;
+        }
+        $this->touch();
+        $this->proxyState = 0;
+        return true;
     }
 
     private static function lastPhpError()

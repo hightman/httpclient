@@ -165,6 +165,12 @@ responses. `exec()` returns after the batch finishes. Each active request
 has its own inactivity timer. Progress on one socket does not extend
 another request’s timeout. DNS resolution and connection setup can add latency.
 
+Use `$http->setMaxConcurrency(20)` to cap active transfers across all
+pools in one batch. The per-pool limit still applies. For an individual
+request, `$request->setTotalTimeout(30)` also counts queue time and redirects.
+These optional limits default to `null` (disabled). Deadlines are checked
+by the event loop and cannot interrupt synchronous DNS lookup or a callback.
+
 ### Customize a request
 
 ```php

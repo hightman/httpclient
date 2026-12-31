@@ -20,3 +20,20 @@ check($r->status===302&&$r->hasError()&&stripos($r->error,'timeout')!==false&&$r
 $c->setTimeout(2);
 $r=$c->get($base.'/complete-redirect');
 check(!$r->hasError()&&$r->status===200&&$r->body==='ok'&&$r->numRedirected===1,'Normally completed redirect still succeeds');
+
+Client::$maxBurst = 3;
+$c->setMaxConcurrency(1);
+$queued = new Request($base . '/fast');
+$queued->setTotalTimeout(.15);
+$results = $c->exec(['first' => new Request($base . '/trickle'), 'queued' => $queued]);
+check($results['queued']->error === 'Timeout' && $results['queued']->timeCost < .33,
+    'A pending request can expire before the first request releases its slot');
+check($results['first']->body === 'abcdef', 'Queued timeout leaves the active transfer intact');
+$c->setMaxConcurrency(null);
+$c->setTimeout(.3);
+$trickle = new Request($base . '/trickle');
+$trickle->setTotalTimeout(.2);
+$results = $c->exec([$trickle, new Request($base . '/fast')]);
+check($results[0]->error === 'Timeout' && $results[0]->body !== 'abcdef',
+    'Ongoing progress does not renew the total deadline');
+check($results[1]->body === 'ok', 'Clearing the concurrency limit allows independent progress');

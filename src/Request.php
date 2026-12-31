@@ -35,6 +35,7 @@ class Request
     private $_formBody;
     private $_method = 'GET';
     private $_maxRedirect = 5;
+    private $_totalTimeout;
     private $_postFields = [];
     private $_postFiles = [];
     private static $_dns = [];
@@ -348,6 +349,17 @@ class Request
         return $data;
     }
 
+    /** Wall-clock budget in seconds, including queue time and redirects. */
+    public function setTotalTimeout($seconds)
+    {
+        $this->_totalTimeout = $seconds === null ? null : max(0.0, (float) $seconds);
+    }
+
+    public function getTotalTimeout()
+    {
+        return $this->_totalTimeout;
+    }
+
     // get ip address
     protected static function getIp($host)
     {
@@ -355,6 +367,11 @@ class Request
             return $host;
         }
         if (!isset(self::$_dns[$host]) || self::$_dns[$host][1] <= time()) {
+            unset(self::$_dns[$host]);
+            if (count(self::$_dns) >= 1024) {
+                reset(self::$_dns);
+                unset(self::$_dns[key(self::$_dns)]);
+            }
             self::$_dns[$host] = [gethostbyname($host), time() + 60];
         }
         return self::$_dns[$host][0];

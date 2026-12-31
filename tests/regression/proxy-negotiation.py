@@ -23,6 +23,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *args): pass
     def do_GET(self):
+        if self.path == '/delayed':
+            time.sleep(.08)
         body = b'proxy ok'
         self.send_response(200); self.send_header('Content-Length',str(len(body)))
         self.send_header('Connection','close'); self.end_headers(); self.wfile.write(body)
@@ -35,6 +37,17 @@ class Proxy(socketserver.ThreadingTCPServer):
     forced_method = None
     last_methods = b''
     connect_attempts = 0
+
+class SlowTunnel(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(2)
+        with self.request.makefile('rb') as stream:
+            for line in stream:
+                if line == b'\r\n':
+                    break
+        self.request.sendall(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+        time.sleep(1.2)
+
 
 class ProxyHandler(socketserver.BaseRequestHandler):
     def readn(self, n):
@@ -109,10 +122,11 @@ with tempfile.TemporaryDirectory() as tmp:
     special_proxy.expected_credentials = {(b'user', b'a%40b'), (b'u%25:@/?# +', b'a%40b:@/?# +')}
     downgrade_proxy=Proxy(('127.0.0.1',0),ProxyHandler)
     downgrade_proxy.forced_method = 0
-    for server in (http_server,https,proxy,special_proxy,downgrade_proxy):
+    stalled = Proxy(('127.0.0.1', 0), SlowTunnel)
+    for server in (http_server,https,proxy,special_proxy,downgrade_proxy,stalled):
         threading.Thread(target=server.serve_forever,daemon=True).start()
     php=sys.argv[1] if len(sys.argv)>1 else 'php'
-    result = subprocess.call([php,str(Path(__file__).with_suffix('.php')),str(http_server.server_port),str(https.server_port),str(proxy.server_address[1]),str(cert),tmp,str(special_proxy.server_address[1]),str(downgrade_proxy.server_address[1])])
+    result = subprocess.call([php,str(Path(__file__).with_suffix('.php')),str(http_server.server_port),str(https.server_port),str(proxy.server_address[1]),str(cert),tmp,str(special_proxy.server_address[1]),str(downgrade_proxy.server_address[1]),str(stalled.server_address[1])])
     if result == 0:
         assert downgrade_proxy.last_methods == b'\x02', 'The downgrade test must offer only username/password authentication'
         assert downgrade_proxy.connect_attempts == 0, 'Client sent a CONNECT request after the proxy selected an unoffered method'

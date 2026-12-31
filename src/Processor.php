@@ -49,6 +49,7 @@ class Processor
 
     protected $headerOk, $timeBegin, $chunkLeft;
     public $lastActivity;
+    private $deadline;
     private $dropSensitiveHeaders = false;
     private $httpVersion = null;
     private $chunkState = 'size';
@@ -68,6 +69,25 @@ class Processor
         $this->res = new Response($req->getRawUrl());
         $this->finished = $this->headerOk = false;
         $this->lastActivity = $this->timeBegin = microtime(true);
+        $budget = $req->getTotalTimeout();
+        $this->deadline = $budget === null ? null : $this->timeBegin + $budget;
+    }
+
+    /** Queued requests have a total deadline but no inactivity timer. */
+    public function nextDeadline($timeout)
+    {
+        $deadline = $this->deadline;
+        if ($this->conn) {
+            $tls = $this->conn->getHandshakeDeadline();
+            if ($tls !== null) {
+                $deadline = $deadline === null ? $tls : min($deadline, $tls);
+            }
+            if ($timeout !== null) {
+                $idle = $this->lastActivity + $timeout;
+                $deadline = $deadline === null ? $idle : min($deadline, $idle);
+            }
+        }
+        return $deadline;
     }
 
     /**

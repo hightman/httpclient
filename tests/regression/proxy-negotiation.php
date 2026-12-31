@@ -32,3 +32,16 @@ Connection::useSocks5('127.0.0.1',(int)$downgradeProxy,'user','pass');
 $res=$c->get('http://127.0.0.1:'.$http.'/');
 check($res->hasError()&&$res->error==='SOCKS proxy rejected negotiation','SOCKS5 rejects no-auth selection when only username/password was offered');
 Connection::useProxy(null);
+
+// An unfinished TLS handshake must not block an independent direct request.
+Connection::useProxy('http://127.0.0.1:' . $argv[8]);
+$slow = new Request('https://localhost:' . $tls . '/');
+$slow->setHeader('x-server-ip', '127.0.0.1');
+$direct = new Request('http://127.0.0.1:' . $http . '/delayed');
+$direct->disableProxy = true;
+$c->setTimeout(.4);
+$results = $c->exec(['slow' => $slow, 'direct' => $direct]);
+Connection::useProxy(null);
+check($results['direct']->body === 'proxy ok' && $results['direct']->timeCost < 1,
+    'Direct request completes during a stalled tunnel handshake');
+check($results['slow']->error === 'Timeout', 'Stalled TLS handshake respects the inactivity timeout');
