@@ -97,11 +97,9 @@ class Response
     public function redirect($url)
     {
         // has redirect from upstream
-        if (($this->status === 301 || $this->status === 302) && ($this->hasHeader('location'))) {
+        if (in_array($this->status, [301, 302, 303, 307, 308], true) && $this->hasHeader('location')) {
             return;
         }
-        // @fixme need a better solution
-        $this->numRedirected--;
         $this->status = 302;
         $this->setHeader('location', $url);
     }
@@ -112,7 +110,8 @@ class Response
      */
     public function getJson()
     {
-        if (stripos($this->getHeader('content-type'), '/json') !== false) {
+        $contentType = $this->getHeader('content-type');
+        if (is_string($contentType) && preg_match('~(?:/|\+)json(?:\s*;|\s*$)~i', $contentType)) {
             return json_decode($this->body, true);
         } else {
             return false;

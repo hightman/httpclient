@@ -122,7 +122,7 @@ trait HeaderTrait
      * @param string $domain cookie domain
      * @param string $path cookie path
      */
-    public function setRawCookie($key, $value, $expires = null, $domain = '-', $path = '/')
+    public function setRawCookie($key, $value, $expires = null, $domain = '-', $path = '/', $secure = false, $hostOnly = false)
     {
         $domain = strtolower($domain);
         if (substr($domain, 0, 1) === '.') {
@@ -135,10 +135,10 @@ trait HeaderTrait
             $this->_cookies[$domain][$path] = [];
         }
         $list = &$this->_cookies[$domain][$path];
-        if ($value === null || $value === '' || ($expires !== null && $expires < time())) {
+        if ($value === null || ($expires !== null && $expires <= time())) {
             unset($list[$key]);
         } else {
-            $list[$key] = ['value' => $value, 'expires' => $expires];
+            $list[$key] = ['value' => $value, 'expires' => $expires, 'secure' => (bool) $secure, 'hostOnly' => (bool) $hostOnly];
         }
     }
 
@@ -149,7 +149,47 @@ trait HeaderTrait
      */
     public function setCookie($key, $value)
     {
-        $this->setRawCookie($key, rawurlencode($value));
+        $this->setRawCookie($key, $value === null ? null : rawurlencode((string) $value));
+    }
+
+    /**
+     * Check whether a network cookie would overlay a live Secure cookie.
+     *
+     * Following the HTTP cookie storage algorithm, domain matching is
+     * symmetric, but the new path must match the existing Secure path.
+     */
+    public function hasSecureCookieOverlap($key, $domain, $path)
+    {
+        $now = time();
+        foreach ($this->_cookies as $storedDomain => $paths) {
+            if ($storedDomain !== '-' && !$this->cookieDomainMatches($domain, $storedDomain)
+                && !$this->cookieDomainMatches($storedDomain, $domain)) {
+                continue;
+            }
+            foreach ($paths as $storedPath => $list) {
+                if (!$this->cookiePathMatches($path, $storedPath) || !isset($list[$key])) {
+                    continue;
+                }
+                $record = $list[$key];
+                if (!empty($record['secure']) && ($record['expires'] === null || $record['expires'] > $now)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private function cookieDomainMatches($host, $domain)
+    {
+        return (string) $host === (string) $domain
+            || (!filter_var($host, FILTER_VALIDATE_IP) && substr($host, -strlen('.' . $domain)) === '.' . $domain);
+    }
+
+    private function cookiePathMatches($path, $cookiePath)
+    {
+        return $path === $cookiePath
+            || (strncmp($cookiePath, $path, strlen($cookiePath)) === 0
+                && (substr($cookiePath, -1) === '/' || substr($path, strlen($cookiePath), 1) === '/'));
     }
 
     /**
@@ -185,14 +225,18 @@ trait HeaderTrait
         if ($key === null) {
             $cookies = [];
         }
+        $host = $domain;
         while (true) {
             if (isset($this->_cookies[$domain])) {
                 foreach ($this->_cookies[$domain] as $path => $list) {
-                    if ($key === null) {
-                        $cookies = array_merge($list, $cookies);
-                    } else {
-                        if (isset($list[$key])) {
-                            return rawurldecode($list[$key]['value']);
+                    foreach ($list as $name => $record) {
+                        if (($record['expires'] !== null && $record['expires'] <= time()) || (!empty($record['hostOnly']) && $host !== $domain)) {
+                            continue;
+                        }
+                        if ($key === null && !isset($cookies[$name])) {
+                            $cookies[$name] = $record;
+                        } elseif ($key === $name) {
+                            return rawurldecode($record['value']);
                         }
                     }
                 }
@@ -200,7 +244,7 @@ trait HeaderTrait
             if (($pos = strpos($domain, '.', 1)) === false) {
                 break;
             }
-            $domain = substr($domain, $pos);
+            $domain = substr($domain, $pos + 1);
         }
         return $key === null ? $cookies : null;
     }
@@ -209,52 +253,55 @@ trait HeaderTrait
      * Apply cookies for request
      * @param Request $req
      */
-    public function applyCookie($req)
+    public function applyCookie($req, $includeGlobal = true)
     {
-        // fetch cookies
-        $host = $req->getHeader('host');
+        // Match the URL origin rather than a caller-supplied Host header.
+        $host = strtolower(trim(parse_url($req->getUrl(), PHP_URL_HOST), '[]'));
         $path = $req->getUrlParam('path');
-        $cookies = $this->fetchCookieToSend($host, $path);
+        $secure = $req->getUrlParam('scheme') === 'https';
+        $cookies = $this->fetchCookieToSend($host, $path, $secure, $includeGlobal);
         if ($this !== $req) {
-            $cookies = array_merge($cookies, $req->fetchCookieToSend($host, $path));
+            $cookies = array_merge($cookies, $req->fetchCookieToSend($host, $path, $secure, $includeGlobal));
         }
-        // add to header
         $req->setHeader('cookie', null);
-        foreach (array_chunk(array_values($cookies), 3) as $chunk) {
-            $req->addHeader('cookie', implode('; ', $chunk));
+        if ($cookies) {
+            $req->setHeader('cookie', implode('; ', $cookies));
         }
     }
 
     /**
-     * Fetch cookies to be sent
-     * @param string $host
-     * @param string $path
-     * @return array
+     * Fetch cookies to be sent. Extra parameters keep existing calls compatible.
      */
-    public function fetchCookieToSend($host, $path)
+    public function fetchCookieToSend($host, $path, $secure = false, $includeGlobal = true)
     {
         $now = time();
         $host = strtolower($host);
-        $cookies = [];
-        $domains = ['-', $host];
-        while (strlen($host) > 1 && ($pos = strpos($host, '.', 1)) !== false) {
-            $host = substr($host, $pos + 1);
-            $domains[] = $host;
-        }
-        foreach ($domains as $domain) {
-            if (!isset($this->_cookies[$domain])) {
+        $matches = [];
+        foreach ($this->_cookies as $domain => $paths) {
+            if ($domain === '-' ? !$includeGlobal : ($host !== $domain && substr($host, -strlen('.' . $domain)) !== '.' . $domain)) {
                 continue;
             }
-            foreach ($this->_cookies[$domain] as $_path => $list) {
-                if (!strncmp($_path, $path, strlen($_path))
-                    && (substr($_path, -1, 1) === '/' || substr($path, strlen($_path), 1) === '/')
-                ) {
-                    foreach ($list as $k => $v) {
-                        if (!isset($cookies[$k]) && ($v['expires'] === null || $v['expires'] > $now)) {
-                            $cookies[$k] = $k . '=' . $v['value'];
-                        }
-                    }
+            foreach ($paths as $cookiePath => $list) {
+                if (!$this->cookiePathMatches($path, $cookiePath)) {
+                    continue;
                 }
+                foreach ($list as $name => $record) {
+                    if ((!empty($record['hostOnly']) && $host !== $domain) || (!empty($record['secure']) && !$secure) || ($record['expires'] !== null && $record['expires'] <= $now)) {
+                        continue;
+                    }
+                    $matches[] = [$name, $record['value'], strlen($cookiePath), strlen($domain)];
+                }
+            }
+        }
+        // Prefer the most specific path, then domain, preserving the public
+        // method's historical one-value-per-name return shape.
+        usort($matches, function ($a, $b) {
+            return $a[2] === $b[2] ? $b[3] - $a[3] : $b[2] - $a[2];
+        });
+        $cookies = [];
+        foreach ($matches as $match) {
+            if (!isset($cookies[$match[0]])) {
+                $cookies[$match[0]] = $match[0] . '=' . $match[1];
             }
         }
         return $cookies;
@@ -287,13 +334,61 @@ trait HeaderTrait
 
     protected function loadCookie($file)
     {
-        if (file_exists($file)) {
-            $this->_cookies = unserialize(file_get_contents($file));
+        if (!is_file($file)) {
+            return;
+        }
+        $data = file_get_contents($file);
+        if ($data === false) {
+            return;
+        }
+        $cookies = json_decode($data, true);
+        // Accept legacy storage only with object construction disabled (PHP 7+).
+        if (!is_array($cookies) && PHP_VERSION_ID >= 70000) {
+            $cookies = @unserialize($data, ['allowed_classes' => false]);
+        }
+        if (!is_array($cookies)) {
+            return;
+        }
+        foreach ($cookies as $domain => $paths) {
+            if (!is_array($paths)) {
+                continue;
+            }
+            foreach ($paths as $path => $list) {
+                if (!is_array($list)) {
+                    continue;
+                }
+                foreach ($list as $name => $record) {
+                    if (!is_array($record) || !isset($record['value']) || !is_string($record['value'])) {
+                        continue;
+                    }
+                    $expires = isset($record['expires']) && is_numeric($record['expires']) ? (int) $record['expires'] : null;
+                    // Old files lack scope metadata: conservatively treat them as
+                    // host-only and secure, except explicitly global manual cookies.
+                    $secure = isset($record['secure']) ? (bool) $record['secure'] : $domain !== '-';
+                    $hostOnly = isset($record['hostOnly']) ? (bool) $record['hostOnly'] : $domain !== '-';
+                    $this->setRawCookie($name, $record['value'], $expires, $domain, $path, $secure, $hostOnly);
+                }
+            }
         }
     }
 
     protected function saveCookie($file)
     {
-        file_put_contents($file, serialize($this->fetchCookieToSave()));
+        $data = json_encode($this->fetchCookieToSave());
+        if ($data === false) {
+            return;
+        }
+        $dir = dirname($file);
+        if (!is_dir($dir)) {
+            return;
+        }
+        $temp = tempnam($dir, '.httpclient-cookie-');
+        if ($temp === false) {
+            return;
+        }
+        chmod($temp, 0600);
+        if (file_put_contents($temp, $data) === false || !rename($temp, $file)) {
+            @unlink($temp);
+        }
     }
 }

@@ -48,6 +48,11 @@ class Processor
     public $finished;
 
     protected $headerOk, $timeBegin, $chunkLeft;
+    public $lastActivity;
+    private $dropSensitiveHeaders = false;
+    private $httpVersion = null;
+    private $chunkState = 'size';
+    private $headerBytes = 0;
 
     /**
      * Constructor
@@ -62,7 +67,7 @@ class Processor
         $this->key = $key;
         $this->res = new Response($req->getRawUrl());
         $this->finished = $this->headerOk = false;
-        $this->timeBegin = microtime(true);
+        $this->lastActivity = $this->timeBegin = microtime(true);
     }
 
     /**
@@ -71,7 +76,7 @@ class Processor
     public function __destruct()
     {
         if ($this->conn) {
-            $this->conn->close();
+            $this->conn->close(true);
         }
         $this->req = $this->cli = $this->res = $this->conn = null;
     }
@@ -83,13 +88,24 @@ class Processor
     public function getConn()
     {
         if ($this->conn === null) {
+            if (!$this->req->getUrlParams()) {
+                $this->res->error = 'Invalid HTTP URL';
+                $this->finish('INVALID URL');
+                return null;
+            }
             $this->conn = Connection::connect($this->req->getUrlParam('conn'), $this);
             if ($this->conn === false) {
-                $this->res->error = Connection::getLastError();
-                $this->finish();
+                $this->res->error = Connection::getLastError() ?: 'Connection failed';
+                $this->finish('BROKEN');
             } else {
                 if ($this->conn !== null) {
-                    $this->conn->addWriteData($this->getRequestBuf());
+                    try {
+                        $this->conn->addWriteData($this->getRequestBuf());
+                        $this->lastActivity = microtime(true);
+                    } catch (\InvalidArgumentException $e) {
+                        $this->res->error = $e->getMessage();
+                        $this->finish('INVALID REQUEST');
+                    }
                 }
             }
         }
@@ -122,63 +138,81 @@ class Processor
     {
         $this->finished = true;
         if ($type === 'BROKEN') {
-            $this->res->error = Connection::getLastError();
+            $this->res->error = $this->res->error ?: (Connection::getLastError() ?: 'Connection failed');
         } else {
             if ($type !== 'NORMAL') {
-                $this->res->error = ucfirst(strtolower($type));
+                $this->res->error = $this->res->error ?: ucfirst(strtolower($type));
             }
         }
         // gzip decode
         $encoding = $this->res->getHeader('content-encoding');
-        if ($encoding !== null && strstr($encoding, 'gzip')) {
-            $this->res->body = Client::gzdecode($this->res->body);
+        if ($type === 'NORMAL' && $this->res->body !== '' && is_string($encoding) && stripos($encoding, 'gzip') !== false) {
+            $decoded = Client::gzdecode($this->res->body);
+            if ($decoded === false) {
+                $this->res->error = 'Invalid gzip response';
+                $type = 'BROKEN';
+            } else {
+                $this->res->body = $decoded;
+            }
         }
         // parser
         $this->res->timeCost = microtime(true) - $this->timeBegin;
-        $this->cli->runParser($this->res, $this->req, $this->key);
+        $hadConnection = (bool) $this->conn;
         // conn
         if ($this->conn) {
             // close conn
-            $close = $this->res->getHeader('connection');
-            $this->conn->close($type !== 'NORMAL' || !strcasecmp($close, 'close'));
+            $close = strtolower(implode(',', (array) $this->res->getHeader('connection')));
+            $requestClose = strtolower(implode(',', (array) ($this->req->getHeader('connection') ?: $this->cli->getHeader('connection'))));
+            $tokens = preg_split('/\s*,\s*/', $close);
+            $this->conn->close($type !== 'NORMAL' || in_array('close', $tokens, true) || ($this->httpVersion === '1.0' && !in_array('keep-alive', $tokens, true)) || $this->res->status === 101 || in_array('close', preg_split('/\s*,\s*/', $requestClose), true));
             $this->conn = null;
+        }
+        $this->cli->runParser($this->res, $this->req, $this->key);
+        if ($hadConnection) {
             // redirect
-            if (($this->res->status === 301 || $this->res->status === 302)
+            if ($type === 'NORMAL' && !$this->res->hasError()
+                && in_array($this->res->status, [301, 302, 303, 307, 308], true)
                 && $this->res->numRedirected < $this->req->getMaxRedirect()
                 && ($location = $this->res->getHeader('location')) !== null
             ) {
-                Client::debug('redirect to \'', $location, '\'');
+                Client::debug('follow HTTP redirect');
                 $req = $this->req;
-                if (!preg_match('/^https?:\/\//i', $location)) {
-                    $pa = $req->getUrlParams();
-                    $url = $pa['scheme'] . '://' . $pa['host'];
-                    if (isset($pa['port'])) {
-                        $url .= ':' . $pa['port'];
-                    }
-                    if (substr($location, 0, 1) == '/') {
-                        $url .= $location;
-                    } else {
-                        $url .= substr($pa['path'], 0, strrpos($pa['path'], '/') + 1) . $location;
-                    }
-                    $location = $url; /// FIXME: strip relative '../../'
-                }
-                // change new url
                 $prevUrl = $req->getUrl();
+                $location = self::resolveRedirect($prevUrl, $location);
+                if ($location === false) {
+                    $this->res->error = 'Invalid redirect URL';
+                    $this->req = $this->cli = null;
+                    return;
+                }
+                $oldOrigin = self::origin($prevUrl);
+                $newOrigin = self::origin($location);
+                if ($oldOrigin !== $newOrigin) {
+                    $this->dropSensitiveHeaders = true;
+                    $req->setHeader('authorization', null);
+                    $req->setHeader('proxy-authorization', null);
+                    $req->setHeader('referer', null);
+                    $req->contextOptions = null;
+                } elseif (!$req->getHeader('referer')) {
+                    $req->setHeader('referer', self::referer($prevUrl));
+                }
                 $req->setUrl($location);
-                if (!$req->getHeader('referer')) {
-                    $req->setHeader('referer', $prevUrl);
-                }
-                if ($req->getMethod() !== 'HEAD') {
-                    $req->setMethod('GET');
-                }
                 $req->clearCookie();
-                $req->setHeader('host', null);
-                $req->setHeader('x-server-ip', null);
-                $req->setHeader('content-type', null);
-                $req->setBody(null);
+                if ($oldOrigin !== $newOrigin) {
+                    $req->setHeader('host', null);
+                    $req->setHeader('x-server-ip', null);
+                }
+                if ($this->res->status === 303 || (in_array($this->res->status, [301, 302], true) && $req->getMethod() === 'POST')) {
+                    if ($req->getMethod() !== 'HEAD') {
+                        $req->setMethod('GET');
+                    }
+                    $req->setHeader('content-type', null);
+                    $req->setBody(null);
+                }
                 // reset response
                 $this->res->numRedirected++;
                 $this->finished = $this->headerOk = false;
+                $this->httpVersion = null;
+                $this->headerBytes = 0;
                 return $this->res->reset();
             }
         }
@@ -187,33 +221,109 @@ class Processor
     }
 
 
+    private static function origin($url)
+    {
+        $p = parse_url($url);
+        $scheme = strtolower($p['scheme']);
+        return $scheme . '://' . strtolower($p['host']) . ':' . (isset($p['port']) ? $p['port'] : ($scheme === 'https' ? 443 : 80));
+    }
+
+    private static function referer($url)
+    {
+        // Do not disclose URL user information or fragments in Referer.
+        $p = parse_url($url);
+        return $p['scheme'] . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '')
+            . (isset($p['path']) ? $p['path'] : '/') . (isset($p['query']) ? '?' . $p['query'] : '');
+    }
+
+    private static function resolveRedirect($base, $location)
+    {
+        if (!is_string($location) || preg_match('/[\r\n]/', $location)) {
+            return false;
+        }
+        $location = explode('#', trim($location), 2)[0];
+        $p = parse_url($base);
+        $authority = $p['scheme'] . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '');
+        if (preg_match('/^[a-z][a-z0-9+.-]*:/i', $location)) {
+            $target = $location;
+        } elseif (substr($location, 0, 2) === '//') {
+            $target = $p['scheme'] . ':' . $location;
+        } elseif ($location === '') {
+            $target = explode('#', $base, 2)[0];
+        } elseif ($location[0] === '?') {
+            $target = $authority . (isset($p['path']) ? $p['path'] : '/') . $location;
+        } else {
+            $parts = explode('?', $location, 2);
+            $path = $parts[0];
+            if ($path[0] !== '/') {
+                $basePath = isset($p['path']) ? $p['path'] : '/';
+                $path = substr($basePath, 0, strrpos($basePath, '/') + 1) . $path;
+            }
+            // Terminal dot segments refer to a directory, so retain its slash.
+            if (preg_match('~/\.\.?$~', $path)) {
+                $path .= '/';
+            }
+            $segments = [];
+            foreach (explode('/', substr($path, 1)) as $segment) {
+                if ($segment === '..') {
+                    array_pop($segments);
+                } elseif ($segment !== '.') {
+                    $segments[] = $segment;
+                }
+            }
+            $target = $authority . '/' . implode('/', $segments) . (isset($parts[1]) ? '?' . $parts[1] : '');
+        }
+        $parsed = parse_url($target);
+        return $parsed && isset($parsed['host'], $parsed['scheme']) && in_array(strtolower($parsed['scheme']), ['http', 'https'], true) && !isset($parsed['user']) ? $target : false;
+    }
+
+    private function protocolError($message)
+    {
+        $this->res->error = $message;
+        $this->finish('PROTOCOL ERROR');
+    }
+
     private function readHeader()
     {
-        // read header
         while (($line = $this->conn->getLine()) !== null) {
             if ($line === false) {
                 return $this->finish('BROKEN');
             }
+            $this->headerBytes += strlen($line) + 2;
+            if ($this->headerBytes > 262144) {
+                return $this->protocolError('HTTP response headers too large');
+            }
+            if ($this->httpVersion === null) {
+                if (!preg_match('/^HTTP\/(1\.[01]) ([0-9]{3})(?: (.*))?$/D', $line, $m)) {
+                    return $this->protocolError('Invalid HTTP status line');
+                }
+                $this->httpVersion = $m[1];
+                $this->res->status = (int) $m[2];
+                $this->res->statusText = isset($m[3]) ? $m[3] : '';
+                continue;
+            }
             if ($line === '') {
+                if ($this->res->status >= 100 && $this->res->status < 200 && $this->res->status !== 101) {
+                    $this->res->clearHeader();
+                    $this->httpVersion = null;
+                    continue;
+                }
                 $this->headerOk = true;
                 $this->chunkLeft = 0;
+                $this->chunkState = 'size';
                 return $this->readBody();
             }
-            Client::debug('read header line: ', $line);
-            if (!strncmp('HTTP/', $line, 5)) {
-                $line = trim(substr($line, strpos($line, ' ')));
-                list($this->res->status, $this->res->statusText) = explode(' ', $line, 2);
-                $this->res->status = intval($this->res->status);
-            } else {
-                if (!strncasecmp('Set-Cookie: ', $line, 12)) {
-                    $cookie = $this->parseCookieLine($line);
-                    if ($cookie !== false) {
-                        $this->res->setRawCookie($cookie['name'], $cookie['value']);
-                        $this->cli->setRawCookie($cookie['name'], $cookie['value'], $cookie['expires'], $cookie['domain'], $cookie['path']);
-                    }
-                } else {
-                    list($k, $v) = explode(':', $line, 2);
-                    $this->res->addHeader($k, trim($v));
+            $pos = strpos($line, ':');
+            if ($pos === false || $pos === 0) {
+                return $this->protocolError('Malformed HTTP header');
+            }
+            $key = substr($line, 0, $pos);
+            $this->res->addHeader($key, trim(substr($line, $pos + 1)));
+            if (strcasecmp($key, 'Set-Cookie') === 0) {
+                $cookie = $this->parseCookieLine($line);
+                if ($cookie !== false) {
+                    $this->res->setRawCookie($cookie['name'], $cookie['value']);
+                    $this->cli->setRawCookie($cookie['name'], $cookie['value'], $cookie['expires'], $cookie['domain'], $cookie['path'], $cookie['secure'], $cookie['hostOnly']);
                 }
             }
         }
@@ -221,134 +331,157 @@ class Processor
 
     private function readBody()
     {
-        // head only
-        if ($this->req->getMethod() === 'HEAD') {
-            return $this->finish();
-        }
-        // chunked
         $res = $this->res;
         $conn = $this->conn;
+        if ($this->req->getMethod() === 'HEAD' || in_array($res->status, [101, 204, 304], true)) {
+            return $this->finish();
+        }
         $length = $res->getHeader('content-length');
         $encoding = $res->getHeader('transfer-encoding');
-        if ($encoding !== null && !strcasecmp($encoding, 'chunked')) {
-            // unfinished chunk
-            if ($this->chunkLeft > 0) {
-                $buf = $conn->read($this->chunkLeft);
-                if ($buf === false) {
-                    return $this->finish('BROKEN');
-                }
-                if (is_string($buf)) {
-                    Client::debug('read chunkLeft(', $this->chunkLeft, ')=', strlen($buf));
-                    $res->body .= $buf;
-                    $this->chunkLeft -= strlen($buf);
-                    if ($this->chunkLeft === 0) {
-                        // strip CRLF
-                        $res->body = substr($res->body, 0, -2);
-                    }
-                }
-                if ($this->chunkLeft > 0) {
-                    return;
-                }
+        if ($encoding !== null) {
+            if ($length !== null || strtolower(trim(implode(',', (array) $encoding))) !== 'chunked') {
+                return $this->protocolError('Unsupported or ambiguous response framing');
             }
-            // next chunk
-            while (($line = $conn->getLine()) !== null) {
-                if ($line === false) {
-                    return $this->finish('BROKEN');
-                }
-                Client::debug('read chunk line: ', $line);
-                if (($pos = strpos($line, ';')) !== false) {
-                    $line = substr($line, 0, $pos);
-                }
-                $size = intval(hexdec(trim($line)));
-                if ($size <= 0) {
-                    while ($line = $conn->getLine()) // tail header
-                    {
-                        if ($line === '') {
-                            break;
-                        }
-                        Client::debug('read tailer line: ', $line);
-                        if (($pos = strpos($line, ':')) !== false) {
-                            $res->addHeader(substr($line, 0, $pos), trim(substr($line, $pos + 1)));
-                        }
-                    }
-                    return $this->finish();
-                }
-                // add CRLF, save to chunkLeft for next loop
-                $this->chunkLeft = $size + 2; // add CRLF
-                return;
-            }
-        } else {
-            if ($length !== null) {
-                $size = intval($length) - strlen($res->body);
-                if ($size > 0) {
-                    $buf = $conn->read($size);
+            while (true) {
+                if ($this->chunkState === 'data') {
+                    $buf = $conn->read($this->chunkLeft);
                     if ($buf === false) {
                         return $this->finish('BROKEN');
                     }
-                    if (is_string($buf)) {
-                        Client::debug('read fixedBody(', $size, ')=', strlen($buf));
-                        $res->body .= $buf;
-                        $size -= strlen($buf);
+                    if ($buf === null) {
+                        return;
+                    }
+                    $res->body .= $buf;
+                    $this->chunkLeft -= strlen($buf);
+                    if ($this->chunkLeft === 0) {
+                        $this->chunkState = 'crlf';
+                    }
+                } else {
+                    $line = $conn->getLine();
+                    if ($line === false) {
+                        return $this->finish('BROKEN');
+                    }
+                    if ($line === null) {
+                        return;
+                    }
+                    if ($this->chunkState === 'trailers') {
+                        if ($line === '') {
+                            return $this->finish();
+                        }
+                        $pos = strpos($line, ':');
+                        if ($pos === false) {
+                            return $this->protocolError('Malformed chunk trailer');
+                        }
+                        $name = strtolower(substr($line, 0, $pos));
+                        if (!in_array($name, ['content-length', 'transfer-encoding', 'connection', 'set-cookie'], true)) {
+                            $res->addHeader($name, trim(substr($line, $pos + 1)));
+                        }
+                    } elseif ($this->chunkState === 'crlf') {
+                        if ($line !== '') {
+                            return $this->protocolError('Missing chunk terminator');
+                        }
+                        $this->chunkState = 'size';
+                    } else {
+                        $size = explode(';', $line, 2)[0];
+                        if (!preg_match('/^[0-9a-f]+$/iD', $size) || hexdec($size) > PHP_INT_MAX) {
+                            return $this->protocolError('Invalid chunk size');
+                        }
+                        $this->chunkLeft = (int) hexdec($size);
+                        $this->chunkState = $this->chunkLeft === 0 ? 'trailers' : 'data';
                     }
                 }
-                if ($size === 0) {
+            }
+        }
+        if ($length !== null) {
+            $lengths = preg_split('/\s*,\s*/', implode(',', (array) $length));
+            if (count(array_unique($lengths)) !== 1 || !preg_match('/^[0-9]+$/D', $lengths[0]) || (float) $lengths[0] > PHP_INT_MAX) {
+                return $this->protocolError('Invalid Content-Length');
+            }
+            $remaining = (int) $lengths[0] - strlen($res->body);
+            if ($remaining < 0) {
+                return $this->protocolError('Invalid Content-Length');
+            }
+            if ($remaining === 0) {
+                return $this->finish();
+            }
+            $buf = $conn->read($remaining);
+            if ($buf === false) {
+                return $this->finish('BROKEN');
+            }
+            if ($buf !== null) {
+                $res->body .= $buf;
+                if (strlen($buf) === $remaining) {
                     return $this->finish();
                 }
-            } else {
-                if ($res->body === '') {
-                    $res->setHeader('connection', 'close');
-                }
-                if (($buf = $conn->read()) === false) {
-                    return $this->finish();
-                }
-                if (is_string($buf)) {
-                    Client::debug('read streamBody()=', strlen($buf));
-                    $res->body .= $buf;
-                }
+            }
+        } else {
+            $res->setHeader('connection', 'close');
+            $buf = $conn->read();
+            if ($buf === false) {
+                return $this->finish();
+            }
+            if ($buf !== null) {
+                $res->body .= $buf;
             }
         }
     }
 
     private function parseCookieLine($line)
     {
-        $now = time();
-        $cookie = ['name' => '', 'value' => '', 'expires' => null, 'path' => '/'];
-        $cookie['domain'] = $this->req->getHeader('host');
-        $parts = explode(';', substr($line, 12));
+        $host = strtolower(trim(parse_url($this->req->getUrl(), PHP_URL_HOST), '[]'));
+        $path = $this->req->getUrlParam('path');
+        $slash = strrpos($path, '/');
+        $defaultPath = $slash > 0 ? substr($path, 0, $slash) : '/';
+        $parts = explode(';', trim(substr($line, strpos($line, ':') + 1)));
+        $pair = explode('=', array_shift($parts), 2);
+        if (count($pair) !== 2 || trim($pair[0]) === '' || preg_match('/[\x00-\x20\x7f]/', trim($pair[0]))) {
+            return false;
+        }
+        $cookie = ['name' => trim($pair[0]), 'value' => trim($pair[1]), 'expires' => null, 'path' => $defaultPath, 'domain' => $host, 'secure' => false, 'hostOnly' => true];
+        $maxAge = null;
+        $pathSpecified = false;
         foreach ($parts as $part) {
-            if (($pos = strpos($part, '=')) === false) {
-                continue;
-            }
-            $k = trim(substr($part, 0, $pos));
-            $v = trim(substr($part, $pos + 1));
-            if ($cookie['name'] === '') {
-                $cookie['name'] = $k;
-                $cookie['value'] = $v;
-            } else {
-                $k = strtolower($k);
-                if ($k === 'expires') {
-                    $cookie[$k] = strtotime($v);
-                    if ($cookie[$k] < $now) {
-                        $cookie['value'] = '';
-                    }
-                } else {
-                    if ($k === 'domain') {
-                        $pos = strpos($cookie['domain'], $v);
-                        if ($pos === 0 || substr($cookie['domain'], $pos, 1) === '.' || substr($cookie['domain'], $pos + 1, 1) === '.') {
-                            $cookie[$k] = $v;
-                        }
-                    } else {
-                        if (isset($cookie[$k])) {
-                            $cookie[$k] = $v;
-                        }
-                    }
+            $attribute = explode('=', trim($part), 2);
+            $key = strtolower(trim($attribute[0]));
+            $value = isset($attribute[1]) ? trim($attribute[1]) : '';
+            if ($key === 'domain') {
+                $domain = strtolower(ltrim($value, '.'));
+                if ($domain === '' || ($host !== $domain && (filter_var($host, FILTER_VALIDATE_IP) || substr($host, -strlen('.' . $domain)) !== '.' . $domain)) || (strpos($domain, '.') === false && $host !== $domain)) {
+                    return false;
                 }
+                $cookie['domain'] = $domain;
+                $cookie['hostOnly'] = false;
+            } elseif ($key === 'path' && substr($value, 0, 1) === '/') {
+                $cookie['path'] = $value;
+                $pathSpecified = true;
+            } elseif ($key === 'expires') {
+                $timestamp = strtotime($value);
+                if ($timestamp !== false) {
+                    $cookie['expires'] = $timestamp;
+                }
+            } elseif ($key === 'max-age' && preg_match('/^-?[0-9]+$/D', $value)) {
+                $maxAge = (int) $value;
+            } elseif ($key === 'secure') {
+                $cookie['secure'] = true;
             }
         }
-        if ($cookie['name'] !== '') {
-            return $cookie;
+        if ($maxAge !== null) {
+            $cookie['expires'] = $maxAge <= 0 ? time() : time() + min($maxAge, PHP_INT_MAX - time());
         }
-        return false;
+        if (stripos($cookie['name'], '__Secure-') === 0 && !$cookie['secure']) {
+            return false;
+        }
+        if (stripos($cookie['name'], '__Host-') === 0 && (!$cookie['secure'] || !$cookie['hostOnly'] || !$pathSpecified || $cookie['path'] !== '/')) {
+            return false;
+        }
+        if ($this->req->getUrlParam('scheme') !== 'https') {
+            // Insecure responses cannot set Secure cookies or overlay/delete
+            // existing ones with a less secure cookie of the same name.
+            if ($cookie['secure'] || $this->cli->hasSecureCookieOverlap($cookie['name'], $cookie['domain'], $cookie['path'])) {
+                return false;
+            }
+        }
+        return $cookie;
     }
 
     private function getRequestBuf()
@@ -367,10 +500,23 @@ class Processor
         Client::debug('request body(', strlen($body) . ')');
         // header
         $cli->applyCookie($req);
+        if (!preg_match('/^[!#$%&\'*+.^_`|~0-9A-Z-]+$/D', $req->getMethod()) || preg_match('/[\x00-\x20\x7f]/', $pa['path'] . (isset($pa['query']) ? $pa['query'] : ''))) {
+            throw new \InvalidArgumentException('Invalid request method or target');
+        }
         foreach (array_merge($cli->getHeader(null), $req->getHeader(null)) as $key => $value) {
+            if ($this->dropSensitiveHeaders && in_array(strtolower($key), ['authorization', 'proxy-authorization', 'referer', 'cookie'], true)) {
+                continue;
+            }
+            $lower = strtolower($key);
+            if ($lower === 'x-server-ip') {
+                continue;
+            }
+            if ($lower === 'transfer-encoding' || ($lower === 'content-length' && (!is_scalar($value) || (string) $value !== (string) strlen($body)))) {
+                throw new \InvalidArgumentException('Invalid or unsupported request framing');
+            }
             $header .= $this->formatHeaderLine($key, $value);
         }
-        Client::debug('request header: ', Client::CRLF, $header);
+        Client::debug('request header bytes: ', strlen($header));
         return $header . Client::CRLF . $body;
     }
 
@@ -382,6 +528,9 @@ class Processor
                 $line .= $this->formatHeaderLine($key, $val);
             }
             return $line;
+        }
+        if (!preg_match('/^[A-Za-z0-9!#$%&\'*+.^_`|~-]+$/D', $key) || preg_match('/[\r\n\x00]/', (string) $value)) {
+            throw new \InvalidArgumentException('Invalid request header');
         }
         if (strpos($key, '-') === false) {
             $line = ucfirst($key);

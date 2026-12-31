@@ -4,6 +4,10 @@ A lightweight HTTP/1.1 client for PHP that sends requests and processes response
 using PHP streams and sockets. It does not depend on cURL, an event-loop
 package, or any third-party PHP library. Composer is optional.
 
+This README describes `master`. Tagged releases may lack the TLS, redirect,
+and cookie protections described below. Check your installed version before
+sending credentials.
+
 ## Features
 
 - Concurrent HTTP requests using non-blocking socket I/O and `stream_select()`.
@@ -16,16 +20,16 @@ package, or any third-party PHP library. Composer is optional.
   HTTP and SOCKS5 proxies.
 - Form-encoded requests, multipart file uploads (including in-memory files),
   raw request bodies, and JSON request/response helpers.
-- Automatic handling of 301 and 302 redirects with a configurable limit,
+- Automatic handling of 301, 302, 303, 307, and 308 redirects with a configurable limit,
   chunked responses, and gzip decompression.
-- Local DNS lookup caching and optional per-request destination IP overrides.
+- Local DNS lookup caching for 60 seconds and optional per-request destination IP overrides.
 - Response callbacks, a configurable network timeout, and debug output.
 
 ## Requirements
 
 - PHP >= 5.4.0 (the original package requirement).
 - OpenSSL support for HTTPS; zlib support for gzip-compressed responses.
-- JSON support when using the JSON helpers.
+- JSON support for the JSON helpers and cookie file persistence.
 
 No external runtime package, cURL extension, or PHP sockets extension is
 required. This is an HTTP/1.1 client, not an HTTP/2 or HTTP/3 implementation.
@@ -64,7 +68,7 @@ your own endpoints.
 use hightman\http\Client;
 
 $http = new Client();
-$http->setTimeout(5.0); // Network timeout in seconds, not a total request deadline.
+$http->setTimeout(5.0); // Allow five seconds of inactivity per active request.
 
 $res = $http->get('http://example.com/search', ['q' => 'php']);
 
@@ -152,8 +156,9 @@ The callback can be any PHP callable, or an object implementing
 `hightman\http\ParseInterface::parse(Response $res, Request $req, $key)`.
 It may also be provided to the `Client` constructor.
 Callbacks run as responses are processed, including intermediate redirect
-responses; `exec()` itself returns only after the batch finishes. Parallelism overlaps network I/O; it does not
-guarantee a particular speedup. DNS lookup and connection setup may add latency.
+responses. `exec()` returns after the batch finishes. Each active request
+has its own inactivity timer. Progress on one socket does not extend
+another request’s timeout. DNS resolution and connection setup can add latency.
 
 ### Customize a request
 
@@ -174,12 +179,21 @@ $res = $http->exec($request);
 ```
 
 Without files, POST fields are form-encoded; with files, the request uses
-`multipart/form-data`. Alternatively, use `setBody()` to supply a raw POST or
-PUT body, or `setJsonBody()` for JSON. Request and response bodies are buffered
+`multipart/form-data`. Alternatively, use `setBody()` to supply a raw POST,
+PUT, or PATCH body, or `setJsonBody()` for JSON. Request and response bodies are buffered
 in memory, so this is not a streaming upload/download API.
 
-Use `setMaxRedirect(3)` on a request to limit automatic redirects (the default
-is five); use zero to disable them.
+### Redirects
+
+The client follows up to five redirects by default. Set a different limit
+with `$request->setMaxRedirect(3)` or disable redirects with
+`$request->setMaxRedirect(0)`.
+
+A 301 or 302 changes POST to GET. A 303 switches to GET except for HEAD.
+A 307 or 308 preserves the method and body. After a change of origin, the
+client suppresses Authorization, Proxy-Authorization, Cookie, and Referer
+headers and clears the request’s stream context options. Disable redirects
+for sensitive request bodies or custom credential headers such as X-API-Key.
 
 ### Headers and authentication
 
@@ -187,6 +201,7 @@ is five); use zero to disable them.
 $http->setHeader('accept-language', 'en'); // Defaults for this client.
 
 $request = new Request('https://example.com/items');
+$request->setMaxRedirect(0);
 $request->setHeader('authorization', 'Bearer ' . $token);
 ```
 
@@ -196,11 +211,13 @@ to remove a header. The library also supports HTTP Basic authentication from
 URL user information; prefer a request-specific Authorization header to avoid
 embedding credentials in URLs.
 
-Use separate clients for different authentication contexts. Do not forward
-credentials to untrusted redirect destinations; disable redirects when sending
-sensitive requests on legacy builds.
+Use separate clients for different authentication contexts.
 
-### HTTPS and stream context options
+### HTTPS and connection pooling
+
+HTTPS verifies the peer certificate and hostname by default. Connections
+are pooled separately by TLS origin, stream context, and proxy route.
+For a private certificate authority, set `cafile` to its CA bundle.
 
 Configure PHP SSL and socket stream context options per request:
 
@@ -217,29 +234,37 @@ $res = $http->exec($request);
 ```
 
 See the [PHP stream context options](https://www.php.net/manual/en/context.php).
-Older versions of this library disabled TLS certificate and hostname
-verification by default and did not isolate all connection-pool security
-contexts. Do not use those versions for sensitive HTTPS requests; prefer a
-version with TLS and connection-pool hardening, and never disable certificate
-verification to resolve a trust error.
+`Client::$maxBurst` limits concurrent connections per pool identity. Idle sockets
+are retained for `Client::$idleTimeout` seconds (default 30), and the idle cache
+is bounded by `Client::$maxIdleConnections` (default 128). These limits are checked
+when acquiring a connection and when returning it to the idle pool. Set the
+idle cache size to zero to disable retention.
+
+Run the local HTTP/TLS regression test with `python3 tests/regression/connection-pool.py`.
 
 ### Cookies
 
-The client stores cookies returned in `Set-Cookie` and applies stored cookies
-to subsequent requests. Each client maintains its own cookie store in memory.
+Each client maintains its own cookie store in memory. Cookies received in
+`Set-Cookie` are host-only by default. The client checks `Domain`, `Path`,
+`Secure`, `Max-Age`, and `Expires`. No Public Suffix List is bundled.
 
 ```php
 $http = new Client();
 $http->setCookiePath('/private/path/cookies.dat'); // Optional persistence.
 
-$res = $http->get('http://example.com/login');
+$res = $http->get('https://example.com/login');
 $cookie = $res->getCookie('session');
 ```
 
-`setCookiePath()` loads the existing cookie file, if any, and saves unexpired
-cookies with explicit expiration dates when the client is destroyed. Session
-cookies remain in memory. Store the cookie file outside the web root and
-never load an untrusted cookie file.
+`setCookiePath()` loads the file if it exists. When the client is destroyed,
+it saves unexpired cookies with explicit expiration dates in an owner-only
+JSON file. Session cookies remain in memory. Store the file outside the web
+root and never load an untrusted cookie file.
+
+PHP 7+ can read legacy serialized files with object creation disabled.
+Legacy records without scope metadata default to host-only and HTTPS-only,
+except for explicitly global cookies. Before rolling back to an older release,
+restore a backup in the old format or delete the file and log in again.
 
 Use `$request->setCookie($name, $value)` for a request-specific cookie,
 `$http->setCookie()` for a client-wide cookie, and
@@ -269,9 +294,8 @@ $request->disableProxy = true;
 Proxy configuration is static and applies across clients. HTTP proxies must
 support CONNECT tunneling. Proxy URLs configure the proxy transport, not the
 target website's protocol; using an HTTP proxy does not mean that the target
-must be HTTP. Older versions resolve destinations locally and may reuse a
-socket across different proxy routes, so do not rely on route isolation without
-the connection-pool hardening.
+must be HTTP. The client attempts DNS resolution locally. Direct connections
+and connections through different proxy configurations use separate pools.
 
 ### Debugging
 
@@ -282,7 +306,7 @@ Client::debug('close');
 ```
 
 Debug mode prints request, response, and connection details. It can expose
-sensitive headers, cookies, and proxy credentials, so enable it only during
+sensitive URLs and connection details, so enable it only during
 trusted development sessions.
 
 ## License
