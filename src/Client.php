@@ -19,7 +19,7 @@ class Client
 {
     use HeaderTrait;
     const PACKAGE = __CLASS__;
-    const VERSION = '1.x-beta';
+    const VERSION = '1.x';
     const CRLF = "\r\n";
 
     /**
