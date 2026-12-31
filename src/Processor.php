@@ -357,8 +357,12 @@ class Processor
         if (stripos($cookie['name'], '__Host-') === 0 && (!$cookie['secure'] || !$cookie['hostOnly'] || !$pathSpecified || $cookie['path'] !== '/')) {
             return false;
         }
-        if ($cookie['secure'] && $this->req->getUrlParam('scheme') !== 'https') {
-            return false;
+        if ($this->req->getUrlParam('scheme') !== 'https') {
+            // Insecure responses cannot set Secure cookies or overlay/delete
+            // existing ones with a less secure cookie of the same name.
+            if ($cookie['secure'] || $this->cli->hasSecureCookieOverlap($cookie['name'], $cookie['domain'], $cookie['path'])) {
+                return false;
+            }
         }
         return $cookie;
     }

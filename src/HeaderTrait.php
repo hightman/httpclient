@@ -149,7 +149,47 @@ trait HeaderTrait
      */
     public function setCookie($key, $value)
     {
-        $this->setRawCookie($key, rawurlencode((string) $value));
+        $this->setRawCookie($key, $value === null ? null : rawurlencode((string) $value));
+    }
+
+    /**
+     * Check whether a network cookie would overlay a live Secure cookie.
+     *
+     * Following the HTTP cookie storage algorithm, domain matching is
+     * symmetric, but the new path must match the existing Secure path.
+     */
+    public function hasSecureCookieOverlap($key, $domain, $path)
+    {
+        $now = time();
+        foreach ($this->_cookies as $storedDomain => $paths) {
+            if ($storedDomain !== '-' && !$this->cookieDomainMatches($domain, $storedDomain)
+                && !$this->cookieDomainMatches($storedDomain, $domain)) {
+                continue;
+            }
+            foreach ($paths as $storedPath => $list) {
+                if (!$this->cookiePathMatches($path, $storedPath) || !isset($list[$key])) {
+                    continue;
+                }
+                $record = $list[$key];
+                if (!empty($record['secure']) && ($record['expires'] === null || $record['expires'] > $now)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private function cookieDomainMatches($host, $domain)
+    {
+        return (string) $host === (string) $domain
+            || (!filter_var($host, FILTER_VALIDATE_IP) && substr($host, -strlen('.' . $domain)) === '.' . $domain);
+    }
+
+    private function cookiePathMatches($path, $cookiePath)
+    {
+        return $path === $cookiePath
+            || (strncmp($cookiePath, $path, strlen($cookiePath)) === 0
+                && (substr($cookiePath, -1) === '/' || substr($path, strlen($cookiePath), 1) === '/'));
     }
 
     /**
@@ -242,7 +282,7 @@ trait HeaderTrait
                 continue;
             }
             foreach ($paths as $cookiePath => $list) {
-                if ($path !== $cookiePath && (strncmp($cookiePath, $path, strlen($cookiePath)) !== 0 || (substr($cookiePath, -1) !== '/' && substr($path, strlen($cookiePath), 1) !== '/'))) {
+                if (!$this->cookiePathMatches($path, $cookiePath)) {
                     continue;
                 }
                 foreach ($list as $name => $record) {
