@@ -180,9 +180,13 @@ class Processor
         // gzip decode
         $encoding = $this->res->getHeader('content-encoding');
         if ($type === 'NORMAL' && $this->res->body !== '' && is_string($encoding) && stripos($encoding, 'gzip') !== false) {
-            $decoded = Client::gzdecode($this->res->body);
+            $limit = $this->req->getMaxResponseBytes();
+            $decoded = $limit === null ? Client::gzdecode($this->res->body)
+                : (function_exists('gzdecode') ? @gzdecode($this->res->body, max(1, $limit)) : false);
             if ($decoded === false) {
-                $this->res->error = 'Invalid gzip response';
+                $this->res->error = $limit === null ? 'Invalid gzip response' : 'Invalid or oversized gzip response';
+                $this->res->errorCode = 'GZIP_ERROR';
+                $this->res->errorPhase = 'decode';
                 $type = 'BROKEN';
             } else {
                 $this->res->body = $decoded;
@@ -377,6 +381,7 @@ class Processor
         if ($this->req->getMethod() === 'HEAD' || in_array($res->status, [101, 204, 304], true)) {
             return $this->finish();
         }
+        $limit = $this->req->getMaxResponseBytes();
         $length = $res->getHeader('content-length');
         $encoding = $res->getHeader('transfer-encoding');
         if ($encoding !== null) {
@@ -428,6 +433,9 @@ class Processor
                             return $this->protocolError('Invalid chunk size');
                         }
                         $this->chunkLeft = (int) hexdec($size);
+                        if ($limit !== null && $this->chunkLeft > $limit - strlen($res->body)) {
+                            return $this->protocolError('Response body exceeds byte limit');
+                        }
                         $this->chunkState = $this->chunkLeft === 0 ? 'trailers' : 'data';
                     }
                 }
@@ -437,6 +445,9 @@ class Processor
             $lengths = preg_split('/\s*,\s*/', implode(',', (array) $length));
             if (count(array_unique($lengths)) !== 1 || !preg_match('/^[0-9]+$/D', $lengths[0]) || (float) $lengths[0] > PHP_INT_MAX) {
                 return $this->protocolError('Invalid Content-Length');
+            }
+            if ($limit !== null && (int) $lengths[0] > $limit) {
+                return $this->protocolError('Response body exceeds byte limit');
             }
             $remaining = (int) $lengths[0] - strlen($res->body);
             if ($remaining < 0) {
@@ -458,6 +469,9 @@ class Processor
         } else {
             $res->setHeader('connection', 'close');
             $buf = $conn->read();
+            if ($limit !== null && is_string($buf) && strlen($buf) > $limit - strlen($res->body)) {
+                return $this->protocolError('Response body exceeds byte limit');
+            }
             if ($buf === false) {
                 return $this->finish();
             }

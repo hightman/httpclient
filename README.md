@@ -196,6 +196,10 @@ in memory, so this is not a streaming upload/download API.
 
 A missing or unreadable upload now raises `InvalidArgumentException`.
 Pass an explicit empty string for a zero-byte in-memory upload.
+`$request->setMaxResponseBytes(1048576)` limits each response to 1 MiB
+both before and after gzip decoding. Exceeding the limit closes the connection
+and sets a response error. Check `hasError()` before using the body. This
+limit is disabled by default and does not bound the whole batch's memory.
 
 ### Redirects
 

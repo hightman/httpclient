@@ -54,7 +54,7 @@ class Client
     /**
      * Decompress data
      * @param string $data compressed string
-     * @return string result string
+     * @return string|false decompressed data or false on failure
      */
     public static function gzdecode($data)
     {

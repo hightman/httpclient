@@ -425,4 +425,30 @@ final class ProcessorTest extends TestCase
         }
     }
 
+    public function testResponseBudgetCoversFramingAndDecodedGzip(): void
+    {
+        foreach ([
+            [['Content-Length: 5', ''], ['hello']],
+            [['Transfer-Encoding: chunked', '', '3', '', '2'], ['abc', 'de']],
+            [['Connection: close', ''], ['hello']],
+        ] as [$lines, $chunks]) {
+            array_unshift($lines, 'HTTP/1.1 200 OK');
+            [$processor, $conn] = $this->fixture($lines, $chunks);
+            $processor->req->setMaxResponseBytes(4);
+            $processor->recv();
+            self::assertSame('Response body exceeds byte limit', $processor->res->error);
+            self::assertSame([true], $conn->closeCalls);
+        }
+        $body = str_repeat('a', 256);
+        $gzip = gzencode($body);
+        foreach ([100, 256] as $limit) {
+            [$processor] = $this->fixture([
+                'HTTP/1.1 200 OK', 'Content-Encoding: gzip', 'Content-Length: ' . strlen($gzip), ''
+            ], [$gzip]);
+            $processor->req->setMaxResponseBytes($limit);
+            $processor->recv();
+            self::assertSame($limit < 256, $processor->res->hasError());
+            self::assertLessThanOrEqual($limit, strlen($processor->res->body));
+        }
+    }
 }

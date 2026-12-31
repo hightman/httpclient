@@ -36,6 +36,7 @@ class Request
     private $_method = 'GET';
     private $_maxRedirect = 5;
     private $_totalTimeout;
+    private $_maxResponseBytes;
     private $_postFields = [];
     private $_postFiles = [];
     private static $_dns = [];
@@ -358,6 +359,17 @@ class Request
     public function getTotalTimeout()
     {
         return $this->_totalTimeout;
+    }
+
+    /** Bound both the received entity and the decoded body of each response. */
+    public function setMaxResponseBytes($bytes)
+    {
+        $this->_maxResponseBytes = $bytes === null ? null : max(0, (int) $bytes);
+    }
+
+    public function getMaxResponseBytes()
+    {
+        return $this->_maxResponseBytes;
     }
 
     // get ip address
