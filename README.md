@@ -1,252 +1,239 @@
-A parallel HTTP client written in pure PHP
-==========================================
+# A parallel HTTP client written in pure PHP
 
-This is a powerful HTTP client written in pure PHP code, dose not require any other
-PHP extension. It help you easy to send HTTP request and handle its response.
+A lightweight HTTP/1.1 client for PHP that sends requests and processes responses
+using PHP streams and sockets. It does not depend on cURL, an event-loop
+package, or any third-party PHP library. Composer is optional.
 
-- Process multiple requests in parallel
-- Full support for HTTP methods, including GET, POST, HEAD, ...
-- Customizable HTTP headers, full support for Cookie, X-Server-Ip
-- Follows 301/302 redirect, can set the maximum times
-- Supports Keep-Alive, reuse connection to the same host
-- Supports HTTPS with openssl
-- Allow to upload file via POST method
-- Detailed information in DEBUG mode
-- Free and open source, release under MIT license
+This README describes `master`. Tagged releases may lack the TLS, redirect,
+and cookie protections described below. Check your installed version before
+sending credentials.
 
+## Features
 
-Requirements
--------------
+- Concurrent HTTP requests using non-blocking socket I/O and `stream_select()`.
+- HTTP keep-alive and a reusable connection pool. Plain HTTP connections can
+  be reused across different hostnames that resolve to the same IP and port.
+- HTTP and HTTPS, custom request methods and headers, and a configurable
+  concurrency limit.
+- Automatic cookie management, with optional persistence between runs.
+- HTTP CONNECT, SOCKS4, and SOCKS5 proxies, including authentication for
+  HTTP and SOCKS5 proxies.
+- Form-encoded requests, multipart file uploads (including in-memory files),
+  raw request bodies, and JSON request/response helpers.
+- Automatic handling of 301, 302, 303, 307, and 308 redirects with a configurable limit,
+  chunked responses, and gzip decompression.
+- Local DNS lookup caching for 60 seconds and optional per-request destination IP overrides.
+- Response callbacks, a configurable network timeout, and debug output.
 
-PHP >= 5.4.0
+## Requirements
 
+- PHP >= 5.4.0 (the original package requirement).
+- OpenSSL support for HTTPS; zlib support for gzip-compressed responses.
+- JSON support for the JSON helpers and cookie file persistence.
 
-Install
--------
+No external runtime package, cURL extension, or PHP sockets extension is
+required. This is an HTTP/1.1 client, not an HTTP/2 or HTTP/3 implementation.
 
-### Install from an Archive File
+## Installation
 
-Extract the archive file downloaded from [httpclient-master.zip](https://github.com/hightman/httpclient/archive/master.zip)
-to your project. And then add the library file into your program:
+### With Composer
 
-```php
-require '/path/to/httpclient.inc.php';
+```sh
+composer require hightman/httpclient
 ```
 
-### Install via Composer
+Load Composer's autoloader in your application:
 
-If you do not have [Composer](http://getcomposer.org/), you may install it by following the instructions
-at [getcomposer.org](http://getcomposer.org/doc/00-intro.md#installation-nix).
+```php
+require __DIR__ . '/vendor/autoload.php';
+```
 
-You can then install this library using the following command:
+### Without Composer
 
-~~~
-php composer.phar require "hightman/httpclient:*"
-~~~
+Download and extract the [source archive](https://github.com/hightman/httpclient/archive/master.zip),
+then include the library:
 
+```php
+require '/path/to/httpclient/httpclient.inc.php';
+```
 
-Usage
--------
+## Usage
 
-### Quick to use
+The examples below use placeholder URLs and credentials; replace them with
+your own endpoints.
 
-
-We have defined some shortcut methods, they can be used as following:
+### Send a request
 
 ```php
 use hightman\http\Client;
 
 $http = new Client();
+$http->setTimeout(5.0); // Allow five seconds of inactivity per active request.
 
-// 1. display response contents
-echo $http->get('http://www.baidu.com');
-echo $http->get('http://www.baidu.com/s', ['wd' => 'php']);
+$res = $http->get('http://example.com/search', ['q' => 'php']);
 
-// 2. capture the response object, read the meta information
-$res = $http->get('http://www.baidu.com');
-print_r($res->getHeader('content-type'));
-print_r($res->getCookie(null));
-
-// 3. post request
-$res = $http->post('http://www.your.host/', ['field1' => 'value1', 'field2' => 'value2']);
-if (!$res->hasError()) {
-   echo $res->body;    // response content
-   echo $res->status;  // response status code
+if ($res->hasError()) {
+    echo $res->error;
+} else {
+    echo $res->status, ' ', $res->statusText, PHP_EOL;
+    echo $res->body;
 }
-
-// 4. head request
-$res = $http->head('http://www.baidu.com');
-print_r($res->getHeader(null));
-
-// delete request
-$res = $http->delete('http://www.your.host/request/uri');
-
-// 5. restful json requests
-// there are sismilar api like: postJson, putJson
-$data = $http->getJson('http://www.your.host/request/uri');
-print_r($data);
-
-$data = $http->postJson('http://www.your.host/reqeust/uri', ['key1' => 'value1', 'key2' => 'value2']);
-
 ```
 
-### Customize request
+The request methods return a `Response` object. Its public properties include
+`status`, `statusText`, `body`, `url`, `timeCost` (seconds), and
+`numRedirected`. Casting it to a string returns the response body.
 
-You can also customize various requests by passing in `Request` object.
+`hasError()` reports a client/network error, not whether the HTTP status code
+is successful. Check `status` separately when handling HTTP 4xx and 5xx responses.
+
+Other shortcuts include:
 
 ```php
-use hightman\http\Client;
-use hightman\http\Request;
+$res = $http->head('http://example.com/');
+$res = $http->delete('http://example.com/items/42');
+$res = $http->post('http://example.com/items', ['name' => 'example']);
+$res = $http->put('http://example.com/items/42', 'new content');
 
-$http = new Client();
-$request = new Request('http://www.your.host/request/uri');
-
-// set method
-$request->setMethod('POST');
-// add headers
-$request->setHeader('user-agent', 'test robot');
-
-// specify host ip, this will skip DNS resolver
-$request->setHeader('x-server-ip', '1.2.3.4');
-
-// add post fields
-$request->addPostField('name', 'value');
-$request->addPostFile('upload', '/path/to/file');
-$request->addPostFile('upload_virtual', 'virtual.text', 'content of file ...');
-
-// or you can specify request body directly
-$request->setBody('request body ...');
-
-// you also can specify JSON data as request body
-// this will set content-type header to 'application/json' automatically.
-$request->setJsonBody(['key' => 'value']);
-
-// specify context options of connect, such as SSL options
-$request->contextOptions = [
-    'ssl' => ['verify_peer_name' => false, 'local_cert' => '/path/to/file.pem'],
-];
-
-// execute the request
-$response = $http->exec($request);
-print_r($response);
-
+$contentType = $res->getHeader('content-type');
+$allHeaders = $res->getHeader();
 ```
 
+### JSON APIs
 
-### Multiple get in parallel
+```php
+$data = $http->getJson('http://example.com/items', ['page' => 1]);
+$data = $http->postJson('http://example.com/items', ['name' => 'example']);
+$data = $http->putJson('http://example.com/items/42', ['name' => 'updated']);
+```
 
-A great features of this library is that we can execute multiple requests in parallel.
-For example, executed three requests simultaneously, the total time spent is one of the longest,
-rather than their sum.
+The JSON helpers set the appropriate Accept header (and Content-Type for
+JSON request bodies) and return decoded data rather than a `Response`.
+Use a normal request and `$res->getJson()` if you also need the status code,
+headers, or error details. JSON decoding depends on the response Content-Type.
 
+### Send requests in parallel
 
 ```php
 use hightman\http\Client;
 use hightman\http\Request;
 use hightman\http\Response;
 
-// Define callback as function, its signature:
-// (callback) (Response $res, Request $req, string|integer $key);
-function test_cb($res, $req, $key)
-{
-   echo '[' . $key . '] url: ' . $req->getUrl() . ', ';
-   echo 'time cost: ' . $res->timeCost . ', size: ' . number_format(strlen($res->body)) . "\n";
-}
+$http = new Client();
+Client::$maxBurst = 10; // Maximum concurrent connections per pool.
 
-// or you can define callback as a class implemented interface `ParseInterface`.
-class testCb implements \hightman\http\ParseInterface
-{
-  public function parse(Response $res, Request $req, $key)
-  {
-    // your code here ...
-  }
-}
+$http->setParser(function (Response $res, Request $req, $key) {
+    printf("%s: %s (%d bytes, %.3f s)\n",
+        $key, $req->getUrl(), strlen($res->body), $res->timeCost);
+});
 
-// create client object with callback parser
-$http = new \hightman\http\Client('test_cb');
-
-// or specify later as following
-$http->setParser(new testCb);
-
-// Fetch multiple URLs, it returns after all requests are finished.
-// It may be slower for the first time, because of DNS resolover.
 $results = $http->mget([
-  'baidu' => 'http://www.baidu.com/',
-  'sina' => 'http://news.sina.com.cn/',
-  'qq' => 'http://www.qq.com/',
+    'first'  => 'http://example.com/first',
+    'second' => 'http://example.com/second',
 ]);
 
-// show all results
-// print_r($results);
-
+echo $results['first']->status;
 ```
 
-> Note: There are other methods like: mhead, mpost, mput ...
-> If you need handle multiple different requests, you can pass an array of `Request`
-> objects into `Client::exec($reqs)`.
+`mget()`, `mhead()`, and `mdelete()` accept URL arrays and return response
+arrays with the same keys. The corresponding `get()`, `head()`, and
+`delete()` shortcuts also accept arrays.
 
-
-### Export and reused cookies
-
-
-This library can intelligently manage cookies, default store cookies in memory and send them on need.
-We can export all cookies after `Client` object destoried.
+To mix HTTP methods or customize individual requests, pass an array of
+`Request` objects to `exec()`:
 
 ```php
-$http->setCookiePath('/path/to/file');
+$create = new Request('http://example.com/items', 'POST');
+$create->setJsonBody(['name' => 'example']);
+
+$results = $http->exec([
+    'list'   => new Request('http://example.com/items'),
+    'create' => $create,
+]);
 ```
 
-### Add bearer authorization token
+The callback can be any PHP callable, or an object implementing
+`hightman\http\ParseInterface::parse(Response $res, Request $req, $key)`.
+It may also be provided to the `Client` constructor.
+Callbacks run as responses are processed, including intermediate redirect
+responses. `exec()` returns after the batch finishes. Each active request
+has its own inactivity timer. Progress on one socket does not extend
+another request’s timeout. DNS resolution and connection setup can add latency.
+
+### Customize a request
 
 ```php
-$http->setHeader('authorization', 'Bearer ' . $token);
-// or add header for request object
+use hightman\http\Request;
+
+$request = new Request('http://example.com/upload', 'POST');
+$request->setHeader('user-agent', 'My PHP client');
+
+// Override DNS resolution for this request while retaining the URL hostname.
+$request->setHeader('x-server-ip', '192.0.2.10');
+
+$request->addPostField('name', 'example');
+$request->addPostFile('upload', '/path/to/file.txt');
+$request->addPostFile('virtual', 'example.txt', 'File contents');
+
+$res = $http->exec($request);
+```
+
+Without files, POST fields are form-encoded; with files, the request uses
+`multipart/form-data`. Alternatively, use `setBody()` to supply a raw POST,
+PUT, or PATCH body, or `setJsonBody()` for JSON. Request and response bodies are buffered
+in memory, so this is not a streaming upload/download API.
+
+### Redirects
+
+The client follows up to five redirects by default. Set a different limit
+with `$request->setMaxRedirect(3)` or disable redirects with
+`$request->setMaxRedirect(0)`.
+
+A 301 or 302 changes POST to GET. A 303 switches to GET except for HEAD.
+A 307 or 308 preserves the method and body. After a change of origin, the
+client suppresses Authorization, Proxy-Authorization, Cookie, and Referer
+headers and clears the request’s stream context options. Disable redirects
+for sensitive request bodies or custom credential headers such as X-API-Key.
+
+### Headers and authentication
+
+```php
+$http->setHeader('accept-language', 'en'); // Defaults for this client.
+
+$request = new Request('https://example.com/items');
+$request->setMaxRedirect(0);
 $request->setHeader('authorization', 'Bearer ' . $token);
 ```
 
-### Use proxy
+Request headers override client defaults. Header names are case-insensitive
+by default; use `addHeader()` for repeated values and `setHeader($name, null)`
+to remove a header. The library also supports HTTP Basic authentication from
+URL user information; prefer a request-specific Authorization header to avoid
+embedding credentials in URLs.
+
+Use separate clients for different authentication contexts.
+
+### HTTPS and connection pooling
+
+HTTPS verifies the peer certificate and hostname by default. Connections
+are pooled separately by TLS origin, stream context, and proxy route.
+For a private certificate authority, set `cafile` to its CA bundle.
+
+Configure PHP SSL and socket stream context options per request:
 
 ```php
-// use socks5
-Connection::useProxy('socks5://127.0.0.1:1080');
-// use socks5 with username & password
-Connection::useProxy('socks5://user:pass@127.0.0.1:1080');
-// use HTTP proxy
-Connection::useProxy('http://127.0.0.1:8080');
-// use HTTP proxy with basic authentication
-Connection::useProxy('http://user:pass@127.0.0.1:8080');
-// use socks4 proxy
-Connection::useProxy('socks4://127.0.0.1:1080');
-// disable socks
-Connection::useProxy(null);
+$request = new Request('https://example.com/');
+$request->contextOptions = [
+    'ssl' => [
+        'verify_peer'      => true,
+        'verify_peer_name' => true,
+        // 'cafile' => '/path/to/private-ca.pem',
+    ],
+];
+$res = $http->exec($request);
 ```
 
-
-### Enable debug mode
-
-You can turn on debug mode via `Client::debug('open')`.
-This will display many debug messages to help you find out problem.
-
-
-### Others
-
-Because of `Client` class also `use HeaderTrait`, you can use `Client::setHeader()`
-to specify global HTTP headers for requests handled by this client object.
-
-
-Contact me
------------
-
-If you have any questions, please report on github [issues](https://github.com/hightman/httpclient/issues)
-
-### Connection pooling and TLS security
-
-Plain HTTP connections can still be reused across hostnames that resolve to the
-same IP and port. HTTPS connections are isolated by origin and stream context;
-proxy routes and direct connections are also kept in separate pools. Peer and
-hostname verification are enabled by default. For private certificate authorities,
-configure `Request::$contextOptions['ssl']['cafile']` rather than disabling verification.
-
+See the [PHP stream context options](https://www.php.net/manual/en/context.php).
 `Client::$maxBurst` limits concurrent connections per pool identity. Idle sockets
 are retained for `Client::$idleTimeout` seconds (default 30), and the idle cache
 is bounded by `Client::$maxIdleConnections` (default 128). These limits are checked
@@ -255,16 +242,77 @@ idle cache size to zero to disable retention.
 
 Run the local HTTP/TLS regression test with `python3 tests/regression/connection-pool.py`.
 
-### Cookie storage and scope
+### Cookies
 
-Cookies received in `Set-Cookie` are scoped to the URL host by default. `Domain`,
-`Path`, `Secure`, `Max-Age` and `Expires` are honored; a cookie with an invalid
-foreign domain is rejected. Explicitly configured global cookies remain possible
-through `setCookie()`; use distinct client instances for distinct trust boundaries.
-No Public Suffix List is bundled, so do not share one jar across untrusted sites.
+Each client maintains its own cookie store in memory. Cookies received in
+`Set-Cookie` are host-only by default. The client checks `Domain`, `Path`,
+`Secure`, `Max-Age`, and `Expires`. No Public Suffix List is bundled.
 
-`setCookiePath()` saves expiring cookies in an owner-only JSON file. Legacy
-serialized files can be read on PHP 7+ without allowing object instantiation;
-legacy records without scope metadata are treated conservatively (host-only and
-HTTPS-only). To roll back to an older library version, keep a copy of the old
-cookie file or delete the new jar and log in again.
+```php
+$http = new Client();
+$http->setCookiePath('/private/path/cookies.dat'); // Optional persistence.
+
+$res = $http->get('https://example.com/login');
+$cookie = $res->getCookie('session');
+```
+
+`setCookiePath()` loads the file if it exists. When the client is destroyed,
+it saves unexpired cookies with explicit expiration dates in an owner-only
+JSON file. Session cookies remain in memory. Store the file outside the web
+root and never load an untrusted cookie file.
+
+PHP 7+ can read legacy serialized files with object creation disabled.
+Legacy records without scope metadata default to host-only and HTTPS-only,
+except for explicitly global cookies. Before rolling back to an older release,
+restore a backup in the old format or delete the file and log in again.
+
+Use `$request->setCookie($name, $value)` for a request-specific cookie,
+`$http->setCookie()` for a client-wide cookie, and
+`$http->clearCookie(null)` to clear the client's entire cookie store.
+Client-wide cookies can be sent to multiple hosts: do not share a client or
+cookie file across unrelated trust boundaries.
+
+### Proxies
+
+```php
+use hightman\http\Connection;
+
+// Choose one proxy configuration:
+Connection::useProxy('socks5://127.0.0.1:1080');
+Connection::useProxy('socks5://user:pass@127.0.0.1:1080');
+Connection::useProxy('socks4://127.0.0.1:1080');
+Connection::useProxy('http://127.0.0.1:8080');
+Connection::useProxy('http://user:pass@127.0.0.1:8080');
+
+// Disable the configured proxy:
+Connection::useProxy(null);
+
+// Or request a direct connection for one request:
+$request->disableProxy = true;
+```
+
+Proxy configuration is static and applies across clients. HTTP proxies must
+support CONNECT tunneling. Proxy URLs configure the proxy transport, not the
+target website's protocol; using an HTTP proxy does not mean that the target
+must be HTTP. The client attempts DNS resolution locally. Direct connections
+and connections through different proxy configurations use separate pools.
+
+### Debugging
+
+```php
+Client::debug('open');
+$res = $http->get('http://example.com/');
+Client::debug('close');
+```
+
+Debug mode prints request, response, and connection details. It can expose
+sensitive URLs and connection details, so enable it only during
+trusted development sessions.
+
+## License
+
+Released under the [MIT license](LICENSE).
+
+## Issues
+
+Please report bugs or ask questions on [GitHub Issues](https://github.com/hightman/httpclient/issues).
