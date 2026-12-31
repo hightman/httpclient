@@ -110,7 +110,8 @@ class Response
      */
     public function getJson()
     {
-        if (stripos($this->getHeader('content-type'), '/json') !== false) {
+        $contentType = $this->getHeader('content-type');
+        if (is_string($contentType) && preg_match('~(?:/|\+)json(?:\s*;|\s*$)~i', $contentType)) {
             return json_decode($this->body, true);
         } else {
             return false;
