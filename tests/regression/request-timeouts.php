@@ -14,3 +14,9 @@ try{$c->mget([$base.'/fast',$base.'/stall']);throw new RuntimeException('callbac
 $c->setParser(null);Client::$maxBurst=1;check($c->get($base.'/ok')->body==='ok','Outstanding sockets released after callback exception');
 check($c->exec(new Request('ftp://localhost'))->hasError(),'Invalid URL returns error response');
 check($c->exec(new Request())->hasError(),'Empty URL returns error response');
+$c->setTimeout(.20);
+$r=$c->get($base.'/stalled-redirect');
+check($r->status===302&&$r->hasError()&&stripos($r->error,'timeout')!==false&&$r->numRedirected===0,'Stalled 302 preserves the timeout and is not redirected');
+$c->setTimeout(2);
+$r=$c->get($base.'/complete-redirect');
+check(!$r->hasError()&&$r->status===200&&$r->body==='ok'&&$r->numRedirected===1,'Normally completed redirect still succeeds');

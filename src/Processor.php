@@ -151,7 +151,7 @@ class Processor
             $this->conn = null;
         }
         $this->cli->runParser($this->res, $this->req, $this->key);
-        if ($hadConnection) {
+        if ($hadConnection && $type === 'NORMAL' && !$this->res->hasError()) {
             // redirect
             if (($this->res->status === 301 || $this->res->status === 302)
                 && $this->res->numRedirected < $this->req->getMaxRedirect()
