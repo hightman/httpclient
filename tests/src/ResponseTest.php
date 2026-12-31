@@ -104,4 +104,25 @@ final class ResponseTest extends TestCase
         $response->body = '0';
         self::assertSame(0, $response->getJson());
     }
+
+    public function testStrictJsonKeepsScalarsAndRejectsInvalidInput(): void
+    {
+        $r = new Response('http://127.0.0.1/');
+        $r->setHeader('content-type', 'application/problem+json');
+        foreach ([false, null, 0] as $value) {
+            $r->body = json_encode($value);
+            self::assertSame($value, $r->decodeJsonOrFail());
+        }
+        $r->body = '{';
+        self::assertNull($r->getJson());
+        try {
+            $r->decodeJsonOrFail();
+            self::fail('Invalid JSON accepted');
+        } catch (\UnexpectedValueException $e) {
+            self::assertSame(JSON_ERROR_SYNTAX, $e->getCode());
+        }
+        $r->clearHeader();
+        $this->expectException(\UnexpectedValueException::class);
+        $r->decodeJsonOrFail();
+    }
 }

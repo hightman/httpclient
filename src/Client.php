@@ -246,7 +246,7 @@ class Client
      * Shortcut of GET restful request as json format
      * @param string $url request URL string.
      * @param array $params extra query params, appended to URL.
-     * @return array result json data, or false on failure.
+     * @return mixed decoded JSON value or false for a non-JSON response.
      */
     public function getJson($url, $params = [])
     {
@@ -260,7 +260,7 @@ class Client
      * Shortcut of POST restful request as json format
      * @param string $url request URL string.
      * @param array $params request json data to be post.
-     * @return array result json data, or false on failure.
+     * @return mixed decoded JSON value or false for a non-JSON response.
      */
     public function postJson($url, $params = [])
     {
@@ -275,7 +275,7 @@ class Client
      * Shortcut of PUT restful request as json format
      * @param string $url request URL string.
      * @param array $params request json data to be put.
-     * @return array result json data, or false on failure.
+     * @return mixed decoded JSON value or false for a non-JSON response.
      */
     public function putJson($url, $params = [])
     {
@@ -447,8 +447,20 @@ class Client
     protected function buildRequest($method, $url, $params = [])
     {
         if (count($params) > 0) {
-            $url .= strpos($url, '?') === false ? '?' : '&';
-            $url .= http_build_query($params);
+            $parts = explode('#', $url, 2);
+            $url = $parts[0];
+            $query = http_build_query($params);
+            if ($query !== '') {
+                if (strpos($url, '?') === false) {
+                    $url .= '?';
+                } elseif (substr($url, -1) !== '&' && substr($url, -1) !== '?') {
+                    $url .= '&';
+                }
+                $url .= $query;
+            }
+            if (isset($parts[1])) {
+                $url .= '#' . $parts[1];
+            }
         }
         return new Request($url, $method);
     }

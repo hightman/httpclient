@@ -31,12 +31,13 @@ trait HeaderTrait
     {
         if (is_array($key)) {
             foreach ($key as $k => $v) {
-                $this->setHeader($k, $v);
+                $this->setHeader($k, $v, $toLower);
             }
         } else {
             if ($toLower === true) {
                 $key = strtolower($key);
             }
+            $this->headerChanged($key);
             if ($value === null) {
                 unset($this->_headers[$key]);
             } else {
@@ -55,13 +56,14 @@ trait HeaderTrait
     {
         if (is_array($key)) {
             foreach ($key as $k => $v) {
-                $this->addHeader($k, $v);
+                $this->addHeader($k, $v, $toLower);
             }
         } else {
             if ($value !== null) {
                 if ($toLower === true) {
                     $key = strtolower($key);
                 }
+                $this->headerChanged($key);
                 if (!isset($this->_headers[$key])) {
                     $this->_headers[$key] = $value;
                 } else {
@@ -80,7 +82,13 @@ trait HeaderTrait
      */
     public function clearHeader()
     {
+        $this->headerChanged(null);
         $this->_headers = [];
+    }
+
+    // Request tracks the provenance of generated headers and cached URL fields.
+    private function headerChanged($key)
+    {
     }
 
     /**

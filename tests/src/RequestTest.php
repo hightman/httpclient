@@ -218,4 +218,92 @@ final class RequestTest extends TestCase
             unlink($path);
         }
     }
+
+    public function testNewTargetRebuildsOnlyGeneratedHeaders(): void
+    {
+        $request = new Request('http://a:b@127.0.0.1:8101/');
+        $request->getUrlParams();
+        $request->setUrl('http://127.0.0.1:8102/');
+        self::assertSame('tcp://127.0.0.1:8102', $request->getUrlParam('conn'));
+        self::assertSame('127.0.0.1:8102', $request->getHeader('host'));
+        self::assertNull($request->getHeader('authorization'));
+        $request->setHeader(['host' => 'override.test', 'x-server-ip' => '::1']);
+        self::assertSame('tcp://[::1]:8102', $request->getUrlParam('conn'));
+        $request->setHeader('x-server-ip', null);
+        self::assertSame('tcp://127.0.0.1:8102', $request->getUrlParam('conn'));
+        $request->setUrl('http://127.0.0.1/');
+        $request->getUrlParams();
+        self::assertSame('override.test', $request->getHeader('host'));
+        $request->clearHeader();
+        $request->getUrlParams();
+        self::assertSame('127.0.0.1', $request->getHeader('host'));
+    }
+
+    public function testInvalidJsonLeavesPreviousBodyIntact(): void
+    {
+        $request = new Request('http://127.0.0.1/', 'POST');
+        foreach ([false, 0, null, []] as $value) {
+            $request->setJsonBody($value);
+            self::assertSame(json_encode($value), $request->getBody());
+        }
+        try {
+            $request->setJsonBody([INF]);
+            self::fail('Encoding failed silently');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('[]', $request->getBody());
+            self::assertSame(2, $request->getHeader('content-length'));
+        }
+    }
+
+    public function testMissingAndEmptyUploadsAreDifferent(): void
+    {
+        $r = new Request();
+        try {
+            $r->addPostFile('missing', __FILE__ . '.absent');
+            self::fail('Missing upload was accepted');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('GET', $r->getMethod());
+        }
+        $path = tempnam(sys_get_temp_dir(), 'empty-upload');
+        try {
+            $r->addPostFile('disk', $path);
+            $r->addPostFile('memory', 'empty.txt', '');
+            self::assertSame(2, substr_count($r->getBody(), 'filename='));
+        } finally {
+            unlink($path);
+        }
+    }
+
+    public function testReadingFormDoesNotChangeLaterMethodOrRawBody(): void
+    {
+        $r = new Request();
+        $r->addPostField('a', 'b');
+        self::assertSame('a=b', $r->getBody());
+        $r->setMethod('GET');
+        self::assertSame('', $r->getBody());
+        self::assertNull($r->getHeader('content-length'));
+        self::assertNull($r->getHeader('content-type'));
+        $r->setMethod('POST');
+        self::assertSame('a=b', $r->getBody());
+        $r->setBody('plain');
+        self::assertNull($r->getHeader('content-type'));
+        $r->setHeader('content-type', 'text/plain');
+        $r->setBody('0');
+        self::assertSame('text/plain', $r->getHeader('content-type'));
+    }
+
+    public function testWebRelativeUrlUsesHttpsWhenEnabled(): void
+    {
+        $original = $_SERVER;
+        try {
+            $_SERVER['HTTP_HOST'] = 'example.test';
+            $_SERVER['SCRIPT_NAME'] = '/app/index.php';
+            $_SERVER['HTTPS'] = 'on';
+            self::assertSame('https://example.test/app/item', (new Request('item'))->getUrl());
+            $_SERVER['HTTPS'] = 'off';
+            self::assertSame('http://example.test/item', (new Request('/item'))->getUrl());
+        } finally {
+            $_SERVER = $original;
+        }
+    }
 }

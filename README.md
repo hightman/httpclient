@@ -112,6 +112,11 @@ JSON request bodies) and return decoded data rather than a `Response`.
 Use a normal request and `$res->getJson()` if you also need the status code,
 headers, or error details. JSON decoding depends on the response Content-Type.
 
+Use `$res->decodeJsonOrFail()` to preserve valid JSON scalars, including
+`null` and `false`, while throwing `UnexpectedValueException` for a non-JSON
+media type or invalid JSON. Encoding an invalid request payload now throws
+`InvalidArgumentException` before sending anything.
+
 ### Send requests in parallel
 
 ```php
@@ -182,6 +187,9 @@ Without files, POST fields are form-encoded; with files, the request uses
 `multipart/form-data`. Alternatively, use `setBody()` to supply a raw POST,
 PUT, or PATCH body, or `setJsonBody()` for JSON. Request and response bodies are buffered
 in memory, so this is not a streaming upload/download API.
+
+A missing or unreadable upload now raises `InvalidArgumentException`.
+Pass an explicit empty string for a zero-byte in-memory upload.
 
 ### Redirects
 

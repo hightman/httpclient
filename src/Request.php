@@ -31,6 +31,8 @@ class Request
     public $disableProxy = false;
 
     private $_url, $_urlParams, $_rawUrl, $_body;
+    private $_generatedHeaders = [];
+    private $_formBody;
     private $_method = 'GET';
     private $_maxRedirect = 5;
     private $_postFields = [];
@@ -120,12 +122,15 @@ class Request
      */
     public function setUrl($url)
     {
+        $this->removeGeneratedHeader('host');
+        $this->removeGeneratedHeader('authorization');
         $this->_rawUrl = $url;
         if (strncasecmp($url, 'http://', 7) && strncasecmp($url, 'https://', 8) && isset($_SERVER['HTTP_HOST'])) {
             if (substr($url, 0, 1) != '/') {
                 $url = substr($_SERVER['SCRIPT_NAME'], 0, strrpos($_SERVER['SCRIPT_NAME'], '/') + 1) . $url;
             }
-            $url = 'http://' . $_SERVER['HTTP_HOST'] . $url;
+            $https = !empty($_SERVER['HTTPS']) && strcasecmp($_SERVER['HTTPS'], 'off') !== 0;
+            $url = ($https ? 'https://' : 'http://') . $_SERVER['HTTP_HOST'] . $url;
         }
         $this->_url = str_replace('&amp;', '&', $url);
         $this->_urlParams = null;
@@ -147,9 +152,6 @@ class Request
             }
             $pa['scheme'] = isset($pa['scheme']) ? strtolower($pa['scheme']) : 'http';
             if ($pa['scheme'] !== 'http' && $pa['scheme'] !== 'https') {
-                return false;
-            }
-            if (!isset($pa['host'])) {
                 return false;
             }
             if (!isset($pa['path'])) {
@@ -174,8 +176,8 @@ class Request
                 if ($port !== ($pa['scheme'] === 'https' ? 443 : 80)) {
                     $hostHeader .= ':' . $port;
                 }
-                $this->setHeader('host', $hostHeader);
-            } else {
+                $this->setGeneratedHeader('host', $hostHeader);
+            } elseif (!isset($this->_generatedHeaders['host'])) {
                 $pa['host'] = $this->getHeader('host');
             }
             $this->_urlParams = $pa;
@@ -209,7 +211,11 @@ class Request
      */
     public function setMethod($method)
     {
-        $this->_method = strtoupper($method);
+        $method = strtoupper($method);
+        if ($this->_method !== $method && $this->_body === null) {
+            $this->resetFormBody();
+        }
+        $this->_method = $method;
     }
 
     /**
@@ -219,15 +225,27 @@ class Request
      */
     public function getBody()
     {
-        $body = '';
-        if ($this->_body !== null || in_array($this->_method, ['POST', 'PUT', 'PATCH'], true)) {
-            if ($this->_body === null) {
-                $this->_body = $this->getPostBody();
+        if ($this->_body !== null) {
+            if (!$this->hasHeader('content-length')) {
+                $this->setGeneratedHeader('content-length', strlen($this->_body));
             }
-            $this->setHeader('content-length', strlen($this->_body));
-            $body = $this->_body;
+            return $this->_body;
         }
-        return $body;
+        if (!in_array($this->_method, ['POST', 'PUT', 'PATCH'], true)) {
+            return '';
+        }
+        if ($this->_formBody === null) {
+            $this->_formBody = $this->getPostBody();
+        }
+        $this->setGeneratedHeader('content-length', strlen($this->_formBody));
+        return $this->_formBody;
+    }
+
+    private function resetFormBody()
+    {
+        $this->_formBody = null;
+        $this->removeGeneratedHeader('content-type');
+        $this->removeGeneratedHeader('content-length');
     }
 
     /**
@@ -236,19 +254,25 @@ class Request
      */
     public function setBody($body)
     {
+        $this->resetFormBody();
         $this->_body = $body === null ? null : (string) $body;
-        $this->setHeader('content-length', $this->_body === null ? null : strlen($this->_body));
+        $this->setGeneratedHeader('content-length', $this->_body === null ? null : strlen($this->_body));
     }
 
     /**
      * Set http request body as Json
      * @param mixed $data json data
+     * @throws \InvalidArgumentException if the value cannot be encoded
      */
     public function setJsonBody($data)
     {
         $body = json_encode($data, JSON_UNESCAPED_UNICODE);
-        $this->setHeader('content-type', 'application/json');
+        if ($body === false) {
+            $message = function_exists('json_last_error_msg') ? json_last_error_msg() : json_last_error();
+            throw new \InvalidArgumentException('Cannot encode JSON: ' . $message);
+        }
         $this->setBody($body);
+        $this->setGeneratedHeader('content-type', 'application/json');
     }
 
     /**
@@ -276,14 +300,17 @@ class Request
      * @param string $key field name.
      * @param string $file file path to be uploaded.
      * @param string $content file content, default to null and read from file.
+     * @throws \InvalidArgumentException if the specified file cannot be read
      */
     public function addPostFile($key, $file, $content = null)
     {
+        if ($content === null) {
+            if (!is_file($file) || ($content = @file_get_contents($file)) === false) {
+                throw new \InvalidArgumentException('Cannot read upload file: ' . $file);
+            }
+        }
         $this->setMethod('POST');
         $this->setBody(null);
-        if ($content === null && is_file($file)) {
-            $content = @file_get_contents($file);
-        }
         $this->_postFiles[$key] = [basename($file), $content];
     }
 
@@ -308,14 +335,14 @@ class Request
                     . Client::CRLF . Client::CRLF . $v[1] . Client::CRLF;
             }
             $data .= '--' . $boundary . '--' . Client::CRLF;
-            $this->setHeader('content-type', 'multipart/form-data; boundary=' . $boundary);
+            $this->setGeneratedHeader('content-type', 'multipart/form-data; boundary=' . $boundary);
         } else {
             if (count($this->_postFields) > 0) {
                 foreach ($this->_postFields as $k => $v) {
                     $data .= '&' . rawurlencode($k) . '=' . rawurlencode($v);
                 }
                 $data = substr($data, 1);
-                $this->setHeader('content-type', 'application/x-www-form-urlencoded');
+                $this->setGeneratedHeader('content-type', 'application/x-www-form-urlencoded');
             }
         }
         return $data;
@@ -350,9 +377,37 @@ class Request
         return $ret;
     }
 
+    private function headerChanged($key)
+    {
+        if ($key === null) {
+            $this->_generatedHeaders = [];
+            $this->_formBody = null;
+        } else {
+            unset($this->_generatedHeaders[$key]);
+        }
+        if ($key === null || $key === 'host' || $key === 'x-server-ip') {
+            $this->_urlParams = null;
+        }
+    }
+
+    private function setGeneratedHeader($key, $value)
+    {
+        $this->setHeader($key, $value);
+        if ($value !== null) {
+            $this->_generatedHeaders[$key] = true;
+        }
+    }
+
+    private function removeGeneratedHeader($key)
+    {
+        if (isset($this->_generatedHeaders[$key])) {
+            $this->setHeader($key, null);
+        }
+    }
+
     // apply basic auth
     private function applyBasicAuth($user, $pass)
     {
-        $this->setHeader('authorization', 'Basic ' . base64_encode($user . ':' . $pass));
+        $this->setGeneratedHeader('authorization', 'Basic ' . base64_encode($user . ':' . $pass));
     }
 }

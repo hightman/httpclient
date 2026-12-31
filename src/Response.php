@@ -110,11 +110,29 @@ class Response
      */
     public function getJson()
     {
-        $contentType = $this->getHeader('content-type');
-        if (is_string($contentType) && preg_match('~(?:/|\+)json(?:\s*;|\s*$)~i', $contentType)) {
-            return json_decode($this->body, true);
-        } else {
+        if (!$this->hasJsonContentType()) {
             return false;
         }
+        return json_decode($this->body, true);
+    }
+
+    /** Decode a JSON response without conflating null, false and parse failures. */
+    public function decodeJsonOrFail()
+    {
+        if (!$this->hasJsonContentType()) {
+            throw new \UnexpectedValueException('Expected a JSON Content-Type');
+        }
+        $value = json_decode($this->body, true);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            $message = function_exists('json_last_error_msg') ? json_last_error_msg() : json_last_error();
+            throw new \UnexpectedValueException('Invalid JSON: ' . $message, json_last_error());
+        }
+        return $value;
+    }
+
+    private function hasJsonContentType()
+    {
+        $contentType = $this->getHeader('content-type');
+        return is_string($contentType) && preg_match('~(?:/|\+)json(?:\s*;|\s*$)~i', $contentType);
     }
 }

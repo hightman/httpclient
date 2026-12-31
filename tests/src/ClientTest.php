@@ -305,4 +305,13 @@ final class ClientTest extends TestCase
         }
     }
 
+    public function testQueryParametersPrecedeFragments(): void
+    {
+        $c = new RecordingClient();
+        $base = 'http://127.0.0.1/search';
+        $c->mget(['one' => $base . '#tab?', 'two' => $base . '?a=1#tab'], ['q' => '#']);
+        self::assertSame($base . '?q=%23#tab?', $c->lastRequest['one']->getRawUrl());
+        self::assertSame('a=1&q=%23', $c->lastRequest['two']->getUrlParam('query'));
+    }
+
 }
