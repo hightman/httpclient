@@ -71,7 +71,7 @@ class Processor
     public function __destruct()
     {
         if ($this->conn) {
-            $this->conn->close();
+            $this->conn->close(true);
         }
         $this->req = $this->cli = $this->res = $this->conn = null;
     }
@@ -85,8 +85,8 @@ class Processor
         if ($this->conn === null) {
             $this->conn = Connection::connect($this->req->getUrlParam('conn'), $this);
             if ($this->conn === false) {
-                $this->res->error = Connection::getLastError();
-                $this->finish();
+                $this->res->error = Connection::getLastError() ?: 'Connection failed';
+                $this->finish('BROKEN');
             } else {
                 if ($this->conn !== null) {
                     $this->conn->addWriteData($this->getRequestBuf());
@@ -122,7 +122,7 @@ class Processor
     {
         $this->finished = true;
         if ($type === 'BROKEN') {
-            $this->res->error = Connection::getLastError();
+            $this->res->error = $this->res->error ?: (Connection::getLastError() ?: 'Connection failed');
         } else {
             if ($type !== 'NORMAL') {
                 $this->res->error = ucfirst(strtolower($type));
@@ -139,8 +139,9 @@ class Processor
         // conn
         if ($this->conn) {
             // close conn
-            $close = $this->res->getHeader('connection');
-            $this->conn->close($type !== 'NORMAL' || !strcasecmp($close, 'close'));
+            $close = strtolower(implode(',', (array) $this->res->getHeader('connection')));
+            $requestClose = strtolower(implode(',', (array) ($this->req->getHeader('connection') ?: $this->cli->getHeader('connection'))));
+            $this->conn->close($type !== 'NORMAL' || in_array('close', preg_split('/\s*,\s*/', $close), true) || in_array('close', preg_split('/\s*,\s*/', $requestClose), true));
             $this->conn = null;
             // redirect
             if (($this->res->status === 301 || $this->res->status === 302)

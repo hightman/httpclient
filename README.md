@@ -238,3 +238,18 @@ Contact me
 -----------
 
 If you have any questions, please report on github [issues](https://github.com/hightman/httpclient/issues)
+
+### Connection pooling and TLS security
+
+Plain HTTP connections can still be reused across hostnames that resolve to the
+same IP and port. HTTPS connections are isolated by origin and stream context;
+proxy routes and direct connections are also kept in separate pools. Peer and
+hostname verification are enabled by default. For private certificate authorities,
+configure `Request::$contextOptions['ssl']['cafile']` rather than disabling verification.
+
+`Client::$maxBurst` limits concurrent connections per pool identity. Idle sockets
+are retained for `Client::$idleTimeout` seconds (default 30), and the idle cache
+is bounded by `Client::$maxIdleConnections` (default 128). These limits are checked
+when acquiring connections. Set the idle cache size to zero to disable retention.
+
+Run the local HTTP/TLS regression test with `python3 tests/regression/connection-pool.py`.
