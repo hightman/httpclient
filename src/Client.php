@@ -57,7 +57,7 @@ class Client
      */
     public static function gzdecode($data)
     {
-        return gzinflate(substr($data, 10, -8));
+        return function_exists('gzdecode') ? @gzdecode($data) : false;
     }
 
     /**
