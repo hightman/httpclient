@@ -158,7 +158,8 @@ class Processor
             $this->conn->close($type !== 'NORMAL' || in_array('close', $tokens, true) || ($this->httpVersion === '1.0' && !in_array('keep-alive', $tokens, true)) || $this->res->status === 101);
             $this->conn = null;
             // redirect
-            if (($this->res->status === 301 || $this->res->status === 302)
+            if ($type === 'NORMAL' && !$this->res->hasError()
+                && ($this->res->status === 301 || $this->res->status === 302)
                 && $this->res->numRedirected < $this->req->getMaxRedirect()
                 && ($location = $this->res->getHeader('location')) !== null
             ) {
