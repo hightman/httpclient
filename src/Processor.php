@@ -165,7 +165,7 @@ class Processor
                     $req->setHeader('referer', null);
                     $req->contextOptions = null;
                 } elseif (!$req->getHeader('referer')) {
-                    $req->setHeader('referer', $prevUrl);
+                    $req->setHeader('referer', self::referer($prevUrl));
                 }
                 $req->setUrl($location);
                 $req->clearCookie();
@@ -198,6 +198,14 @@ class Processor
         return $scheme . '://' . strtolower($p['host']) . ':' . (isset($p['port']) ? $p['port'] : ($scheme === 'https' ? 443 : 80));
     }
 
+    private static function referer($url)
+    {
+        // Do not disclose URL user information or fragments in Referer.
+        $p = parse_url($url);
+        return $p['scheme'] . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '')
+            . (isset($p['path']) ? $p['path'] : '/') . (isset($p['query']) ? '?' . $p['query'] : '');
+    }
+
     private static function resolveRedirect($base, $location)
     {
         if (!is_string($location) || preg_match('/[\r\n]/', $location)) {
@@ -220,6 +228,10 @@ class Processor
             if ($path[0] !== '/') {
                 $basePath = isset($p['path']) ? $p['path'] : '/';
                 $path = substr($basePath, 0, strrpos($basePath, '/') + 1) . $path;
+            }
+            // Terminal dot segments refer to a directory, so retain its slash.
+            if (preg_match('~/\.\.?$~', $path)) {
+                $path .= '/';
             }
             $segments = [];
             foreach (explode('/', substr($path, 1)) as $segment) {
