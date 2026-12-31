@@ -48,6 +48,7 @@ class Processor
     public $finished;
 
     protected $headerOk, $timeBegin, $chunkLeft;
+    private $dropSensitiveHeaders = false;
     private $httpVersion = null;
     private $chunkState = 'size';
     private $headerBytes = 0;
@@ -160,39 +161,43 @@ class Processor
             $this->conn = null;
             // redirect
             if ($type === 'NORMAL' && !$this->res->hasError()
-                && ($this->res->status === 301 || $this->res->status === 302)
+                && in_array($this->res->status, [301, 302, 303, 307, 308], true)
                 && $this->res->numRedirected < $this->req->getMaxRedirect()
                 && ($location = $this->res->getHeader('location')) !== null
             ) {
-                Client::debug('redirect to \'', $location, '\'');
+                Client::debug('follow HTTP redirect');
                 $req = $this->req;
-                if (!preg_match('/^https?:\/\//i', $location)) {
-                    $pa = $req->getUrlParams();
-                    $url = $pa['scheme'] . '://' . $pa['host'];
-                    if (isset($pa['port'])) {
-                        $url .= ':' . $pa['port'];
-                    }
-                    if (substr($location, 0, 1) == '/') {
-                        $url .= $location;
-                    } else {
-                        $url .= substr($pa['path'], 0, strrpos($pa['path'], '/') + 1) . $location;
-                    }
-                    $location = $url; /// FIXME: strip relative '../../'
-                }
-                // change new url
                 $prevUrl = $req->getUrl();
+                $location = self::resolveRedirect($prevUrl, $location);
+                if ($location === false) {
+                    $this->res->error = 'Invalid redirect URL';
+                    $this->req = $this->cli = null;
+                    return;
+                }
+                $oldOrigin = self::origin($prevUrl);
+                $newOrigin = self::origin($location);
+                if ($oldOrigin !== $newOrigin) {
+                    $this->dropSensitiveHeaders = true;
+                    $req->setHeader('authorization', null);
+                    $req->setHeader('proxy-authorization', null);
+                    $req->setHeader('referer', null);
+                    $req->contextOptions = null;
+                } elseif (!$req->getHeader('referer')) {
+                    $req->setHeader('referer', self::referer($prevUrl));
+                }
                 $req->setUrl($location);
-                if (!$req->getHeader('referer')) {
-                    $req->setHeader('referer', $prevUrl);
-                }
-                if ($req->getMethod() !== 'HEAD') {
-                    $req->setMethod('GET');
-                }
                 $req->clearCookie();
-                $req->setHeader('host', null);
-                $req->setHeader('x-server-ip', null);
-                $req->setHeader('content-type', null);
-                $req->setBody(null);
+                if ($oldOrigin !== $newOrigin) {
+                    $req->setHeader('host', null);
+                    $req->setHeader('x-server-ip', null);
+                }
+                if ($this->res->status === 303 || (in_array($this->res->status, [301, 302], true) && $req->getMethod() === 'POST')) {
+                    if ($req->getMethod() !== 'HEAD') {
+                        $req->setMethod('GET');
+                    }
+                    $req->setHeader('content-type', null);
+                    $req->setBody(null);
+                }
                 // reset response
                 $this->res->numRedirected++;
                 $this->finished = $this->headerOk = false;
@@ -205,6 +210,62 @@ class Processor
         $this->req = $this->cli = null;
     }
 
+
+    private static function origin($url)
+    {
+        $p = parse_url($url);
+        $scheme = strtolower($p['scheme']);
+        return $scheme . '://' . strtolower($p['host']) . ':' . (isset($p['port']) ? $p['port'] : ($scheme === 'https' ? 443 : 80));
+    }
+
+    private static function referer($url)
+    {
+        // Do not disclose URL user information or fragments in Referer.
+        $p = parse_url($url);
+        return $p['scheme'] . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '')
+            . (isset($p['path']) ? $p['path'] : '/') . (isset($p['query']) ? '?' . $p['query'] : '');
+    }
+
+    private static function resolveRedirect($base, $location)
+    {
+        if (!is_string($location) || preg_match('/[\r\n]/', $location)) {
+            return false;
+        }
+        $location = explode('#', trim($location), 2)[0];
+        $p = parse_url($base);
+        $authority = $p['scheme'] . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '');
+        if (preg_match('/^[a-z][a-z0-9+.-]*:/i', $location)) {
+            $target = $location;
+        } elseif (substr($location, 0, 2) === '//') {
+            $target = $p['scheme'] . ':' . $location;
+        } elseif ($location === '') {
+            $target = explode('#', $base, 2)[0];
+        } elseif ($location[0] === '?') {
+            $target = $authority . (isset($p['path']) ? $p['path'] : '/') . $location;
+        } else {
+            $parts = explode('?', $location, 2);
+            $path = $parts[0];
+            if ($path[0] !== '/') {
+                $basePath = isset($p['path']) ? $p['path'] : '/';
+                $path = substr($basePath, 0, strrpos($basePath, '/') + 1) . $path;
+            }
+            // Terminal dot segments refer to a directory, so retain its slash.
+            if (preg_match('~/\.\.?$~', $path)) {
+                $path .= '/';
+            }
+            $segments = [];
+            foreach (explode('/', substr($path, 1)) as $segment) {
+                if ($segment === '..') {
+                    array_pop($segments);
+                } elseif ($segment !== '.') {
+                    $segments[] = $segment;
+                }
+            }
+            $target = $authority . '/' . implode('/', $segments) . (isset($parts[1]) ? '?' . $parts[1] : '');
+        }
+        $parsed = parse_url($target);
+        return $parsed && isset($parsed['host'], $parsed['scheme']) && in_array(strtolower($parsed['scheme']), ['http', 'https'], true) && !isset($parsed['user']) ? $target : false;
+    }
 
     private function protocolError($message)
     {
@@ -433,6 +494,9 @@ class Processor
             throw new \InvalidArgumentException('Invalid request method or target');
         }
         foreach (array_merge($cli->getHeader(null), $req->getHeader(null)) as $key => $value) {
+            if ($this->dropSensitiveHeaders && in_array(strtolower($key), ['authorization', 'proxy-authorization', 'referer', 'cookie'], true)) {
+                continue;
+            }
             $lower = strtolower($key);
             if ($lower === 'x-server-ip') {
                 continue;

@@ -97,11 +97,9 @@ class Response
     public function redirect($url)
     {
         // has redirect from upstream
-        if (($this->status === 301 || $this->status === 302) && ($this->hasHeader('location'))) {
+        if (in_array($this->status, [301, 302, 303, 307, 308], true) && $this->hasHeader('location')) {
             return;
         }
-        // @fixme need a better solution
-        $this->numRedirected--;
         $this->status = 302;
         $this->setHeader('location', $url);
     }
